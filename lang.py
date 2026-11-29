@@ -65,6 +65,8 @@ _L: dict[str, dict[str, str]] = {
         "warn_weight_blank":     "⚠️ {name}：比率が未入力の銘柄があります。",
         "warn_weight_invalid":   "⚠️ {name}：比率に数値でない値があります。",
         "warn_weight_sum":       "⚠️ {name}：投資比率の合計が {sum}% です。100% にしてください。",
+        "warn_name_duplicate":   "⚠️ ファンド名「{name}」が重複しています。別の名前にしてください。",
+        "warn_name_benchmark":   "⚠️ ファンド名「{name}」は比較する指数と同じです。別の名前にしてください。",
         # ── Progress ───────────────────────────────────────────────────────
         "step_download":  "株価データを取得中...",
         "step_shortterm": "短期銘柄を確認中...",
@@ -284,6 +286,8 @@ _L: dict[str, dict[str, str]] = {
         "warn_weight_blank":     "⚠️ {name}: some weights are not entered.",
         "warn_weight_invalid":   "⚠️ {name}: some weights are not numbers.",
         "warn_weight_sum":       "⚠️ {name}: weights add up to {sum}%. Make them 100%.",
+        "warn_name_duplicate":   "⚠️ Fund name “{name}” is used more than once. Please use different names.",
+        "warn_name_benchmark":   "⚠️ Fund name “{name}” is the name of a benchmark index. Please use a different name.",
         "step_download":  "Downloading price data...",
         "step_shortterm": "Checking short-term assets...",
         "step_mdd":       "Computing max drawdown...",

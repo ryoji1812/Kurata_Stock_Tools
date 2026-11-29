@@ -7,12 +7,42 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 
 import openpyxl
 import pandas as pd
 
 from analysis import AnalysisResult
+
+
+def _safe_names(names: list[str], bad: str, limit: int, reserved: tuple[str, ...] = ()) -> list[str]:
+    """names with the characters in `bad` (regex class) replaced by "_", cut to
+    `limit` characters and numbered so that no two are equal (ignoring case)."""
+    used, out = {r.casefold() for r in reserved}, []
+    for name in names:
+        base = re.sub(bad, "_", name)[:limit] or "_"
+        safe, k = base, 2
+        while safe.casefold() in used:
+            tail = f" ({k})"
+            safe, k = base[:limit - len(tail)] + tail, k + 1
+        used.add(safe.casefold())
+        out.append(safe)
+    return out
+
+
+def _sheet_names(result: AnalysisResult, reserved: tuple[str, ...] = ()) -> list[str]:
+    """Excel sheet title of each fund (Excel: 31 characters, no []:*?/\\, no outer ')."""
+    return _safe_names([fr.fund_name for fr in result.funds],
+                       r"[\[\]:*?/\\\x00-\x1f]|^'|'$", 31, reserved)
+
+
+def frontier_png_names(result: AnalysisResult) -> list[str]:
+    """File name of each fund's efficient frontier PNG."""
+    if len(result.funds) == 1:
+        return ["efficient_frontier.png"]
+    stems = _safe_names([fr.fund_name for fr in result.funds], r'[\\/:*?"<>|\x00-\x1f]', 50)
+    return [f"efficient_frontier_{s}.png" for s in stems]
 
 
 def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
@@ -37,15 +67,11 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
                 ws_in.append([row.get("input", row["symbol"]), "", ""])
 
     # ── Result sheets (one per fund) ─────────────────────────────────────
-    for fi, fr in enumerate(result.funds):
-        sheet_title = L["sheet_result"]
-        if len(result.funds) > 1:
-            sheet_title = f"{fr.fund_name}"
-        # Ensure unique sheet name
-        if fi == 0:
-            ws_res = wb.create_sheet(sheet_title)
-        else:
-            ws_res = wb.create_sheet(sheet_title)
+    perf_title = L.get("excel_perf_title", "Performance")
+    titles = (_sheet_names(result, (L["sheet_input"], perf_title))
+              if len(result.funds) > 1 else [L["sheet_result"]])
+    for fr, title in zip(result.funds, titles):
+        ws_res = wb.create_sheet(title)
 
         ws_res.append([L["excel_title"],      ""])
         ws_res.append([L["excel_calc_date"],  result.timestamp])
@@ -60,7 +86,7 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
             ws_res.append(list(row))
 
     # ── Performance comparison sheet ─────────────────────────────────────
-    ws_perf = wb.create_sheet(L.get("excel_perf_title", "Performance"))
+    ws_perf = wb.create_sheet(perf_title)
     comp_header = result.comparison_df.columns.tolist()
     ws_perf.append(comp_header)
     _comp_data_start = ws_perf.max_row + 1
@@ -95,8 +121,8 @@ def build_resolved_xlsx(result: AnalysisResult) -> bytes:
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         if hasattr(result, "funds"):
-            for fi, fr in enumerate(result.funds):
-                sheet = fr.fund_name[:31] if len(result.funds) > 1 else "resolved_symbols"
+            sheets = _sheet_names(result) if len(result.funds) > 1 else ["resolved_symbols"]
+            for fr, sheet in zip(result.funds, sheets):
                 fr.confirmed_df.to_excel(writer, sheet_name=sheet, index=False)
         else:
             # Legacy: result is a DataFrame

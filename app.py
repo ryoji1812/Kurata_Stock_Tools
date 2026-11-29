@@ -19,7 +19,7 @@ import charts_altair as ca
 import charts_mpl    as cm
 from downloads import (
     build_analysis_xlsx, build_resolved_xlsx,
-    build_output_json, build_zip,
+    build_output_json, build_zip, frontier_png_names,
 )
 from cloud_backup import upload_to_drive_async
 from charts_altair import DEFAULT_COLORS as _ALT_DEFAULTS, DEFAULT_STYLES as _ALT_STYLE_DEFAULTS
@@ -88,6 +88,15 @@ def _new_fund(idx: int = 1) -> dict:
     }
 
 
+def _next_fund_no(funds: list[dict]) -> int:
+    """Number for a new fund's default name, skipping names already in use."""
+    used = {st.session_state.get(f"fund_name_{f['id']}", f["name"]).strip() for f in funds}
+    n = len(funds) + 1
+    while f"{_T('fund_default_name')} {n}" in used:
+        n += 1
+    return n
+
+
 def _fund_widget_keys(fid: str) -> list[str]:
     """Session-state keys of the widgets that belong to one fund."""
     return [f"fund_name_{fid}", f"_cp_fund_{fid}", f"_sel_fund_style_{fid}", f"sym_fund_{fid}",
@@ -122,6 +131,19 @@ def _weight_issue(fund: dict) -> str | None:
     if abs(total - 100) > 0.01:
         return _T("warn_weight_sum").format(name=name, sum=f"{round(total, 2):g}")
     return None
+
+
+def _name_issues(funds: list[dict]) -> list[str]:
+    """Fund names the results could not tell apart (same name, or an index's name)."""
+    names = [(f["name"] or f"Fund {i+1}").strip() for i, f in enumerate(funds)]
+    bench = set(_bench_names())
+    out = []
+    for name in dict.fromkeys(names):
+        if names.count(name) > 1:
+            out.append(_T("warn_name_duplicate").format(name=name))
+        if name in bench:
+            out.append(_T("warn_name_benchmark").format(name=name))
+    return out
 
 
 def _ensure_fund_ids(funds: list[dict]) -> None:
@@ -307,22 +329,35 @@ def _delete_fund(fid: str) -> None:
         st.session_state.pop(k, None)
 
 
+def _open_delete_dialog(fid: str) -> None:
+    st.session_state["_del_dialog"] = fid
+
+
+def _close_delete_dialog() -> None:
+    st.session_state.pop("_del_dialog", None)
+
+
 def _confirm_delete_fund(fid: str) -> None:
     fund = next((f for f in st.session_state.funds if f["id"] == fid), None)
     if fund is None:
+        _close_delete_dialog()
         return
     n_confirmed = sum(1 for r in fund.get("ticker_rows", []) if r.get("confirmed"))
 
-    @st.dialog(_T("dlg_del_fund_title"))
+    # on_dismiss: a search put on hold by this dialog resumes when it is closed with "×"
+    @st.dialog(_T("dlg_del_fund_title"), on_dismiss=_close_delete_dialog)
     def _dialog():
         st.write(_T("msg_del_fund_confirm").format(name=fund["name"], n=n_confirmed))
         c_ok, c_cancel = st.columns(2)
         if c_ok.button(_T("btn_del_fund"), type="primary", key="dlg_del_fund_ok",
                        use_container_width=True):
+            _close_delete_dialog()
             _delete_fund(fid)
+            st.session_state["_hold_search"] = True   # let the tab disappear first
             st.rerun()
         if c_cancel.button(_T("btn_cancel"), key="dlg_del_fund_cancel",
                            use_container_width=True):
+            _close_delete_dialog()
             st.rerun()
 
     _dialog()
@@ -420,7 +455,9 @@ _FUND_COLORS = ["#2563EB", "#E74C3C", "#16A085", "#8E44AD",
 
 
 def _fund_tabs():
-    """Render the multi-fund tab interface using st.tabs()."""
+    """Render the multi-fund tab interface using st.tabs().
+
+    Returns the symbol searches still to run: [(component value, fund)]."""
     funds = st.session_state.funds
 
     st.subheader(_T("section_funds"))
@@ -435,10 +472,10 @@ def _fund_tabs():
                 help=_T("btn_add_fund"),
                 use_container_width=True,
             ):
-                funds.append(_new_fund(len(funds) + 1))
+                funds.append(_new_fund(_next_fund_no(funds)))
                 st.rerun()
         st.info(_T("fund_tab_empty"))
-        return
+        return []
 
     # Tab labels must be 100% STABLE across reruns — st.tabs() resets
     # to the first tab whenever ANY label string changes.
@@ -466,6 +503,7 @@ def _fund_tabs():
         /* Hidden per-fund delete buttons — clicked by the tab "×" (see
            _TAB_CLOSE_INSTALL); kept in the DOM but never shown. */
         [class*="st-key-fund_close_"] { display: none !important; }
+        [data-testid="stLayoutWrapper"]:has(> .st-key-fund_close_btns) { display: none !important; }
 
         /* "×" inside each fund tab */
         .kst-x {
@@ -527,16 +565,26 @@ def _fund_tabs():
         unsafe_allow_html=True,
     )
     if st.button("＋", key="add_fund", help=_T("btn_add_fund")):
-        funds.append(_new_fund(len(funds) + 1))
+        funds.append(_new_fund(_next_fund_no(funds)))
         st.rerun()
 
     # Hidden delete triggers for the tab "×" (no "×" when only one fund)
-    if n_funds > 1:
-        for f in funds:
-            if st.button("×", key=f"fund_close_{f['id']}"):
-                _confirm_delete_fund(f["id"])
+    # (always in one container: otherwise adding a fund shifts the tabs below,
+    # which rebuilds the symbol tables and drops rows still being searched)
+    dialog_open = False
+    with st.container(key="fund_close_btns"):
+        if n_funds > 1:
+            for f in funds:
+                st.button("×", key=f"fund_close_{f['id']}",
+                          on_click=_open_delete_dialog, args=(f["id"],))
+    # Kept open until it is answered: a rerun caused by the symbol table would
+    # otherwise close it (or swallow the click on its buttons)
+    if "_del_dialog" in st.session_state:
+        _confirm_delete_fund(st.session_state["_del_dialog"])
+        dialog_open = "_del_dialog" in st.session_state
 
     tabs = st.tabs(tab_labels)
+    pending = []
 
     # ── Fund tabs ─────────────────────────────────────────────────────────
     for i in range(n_funds):
@@ -600,9 +648,12 @@ def _fund_tabs():
                 weight_mode    = fund["weight_mode"] == "fixed",
             )
 
-            action = handle_fund(cv, fund)
-            if action == "new_results":
-                st.rerun()
+            # searches are slow: run them after the whole page is drawn (see main)
+            if (cv or {}).get("action") in ("search", "search_now", "bulk_paste"):
+                pending.append((cv, fund))
+                action = "none"
+            else:
+                action = handle_fund(cv, fund)
             if action == "rows_update":
                 fund["_sym_search_results"] = None
 
@@ -645,6 +696,8 @@ def _fund_tabs():
     # "+" overlay); an empty id list removes them when only one fund is left
     _inject_tab_close_js([f["id"] for f in funds] if n_funds > 1 else [],
                          _T("hint_close_fund"))
+    # While the delete dialog is open no search runs (its buttons would be ignored)
+    return [] if dialog_open else pending
 
 
 def _bench_names() -> list[str]:
@@ -721,9 +774,12 @@ def _run_button():
                      for m in [_weight_issue(f)] if m]
     for m in weight_issues:
         st.warning(m)
+    name_issues = _name_issues(funds)
+    for m in name_issues:
+        st.warning(m)
 
     blocked = (not all_ok or has_bad_rows or bad_order or bool(bad_funds)
-               or bool(weight_issues))
+               or bool(weight_issues) or bool(name_issues))
     return st.button(_T("btn_run"), type="primary", disabled=blocked, key="run")
 
 
@@ -791,12 +847,10 @@ def _analyse():
         }
         # Per-fund efficient frontier charts (not for optimized funds under a min-weight
         # constraint: the curve is unconstrained, so it would not match the ★)
-        for fi, fr in enumerate(res.funds):
+        for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
             if not _frontier_shown(res, fr):
                 continue
-            suffix = f"_{fr.fund_name}" if len(res.funds) > 1 else ""
-            chart_bytes[f"efficient_frontier{suffix}.png"] = \
-                cm.mpl_efficient_frontier(res, L, fund_idx=fi)
+            chart_bytes[png] = cm.mpl_efficient_frontier(res, L, fund_idx=fi)
         st.session_state.chart_bytes = chart_bytes
         _autosave(res, L, chart_bytes)
     except Exception as e:
@@ -942,13 +996,13 @@ def _results():
         st.markdown(hidden_msg)
     elif len(res.funds) == 1:
         _sec("section_frontier", "desc_frontier")
-        _frontier(0, "efficient_frontier.png")
+        _frontier(0, frontier_png_names(res)[0])
     else:
         _sec("section_frontier", "desc_frontier")
         ef_tabs = st.tabs([fr.fund_name for fr in res.funds])
-        for fi, tab in enumerate(ef_tabs):
+        for fi, (tab, png) in enumerate(zip(ef_tabs, frontier_png_names(res))):
             with tab:
-                _frontier(fi, f"efficient_frontier_{res.funds[fi].fund_name}.png")
+                _frontier(fi, png)
 
     st.divider(); _sec("section_cum_line", "desc_cum_line")
     try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc), use_container_width=True)
@@ -970,19 +1024,48 @@ def _results():
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="res_dl")
 
 
+# During the analysis: disable what would interrupt it (any widget triggers a rerun).
+# Tabs, expanders and scrolling stay usable. Gone with the rerun after the analysis.
+_LOCK_CSS = """<style>
+:is([data-testid="stButton"], [data-testid="stDownloadButton"], [data-testid="stCheckbox"],
+    [data-testid="stTextInput"], [data-testid="stNumberInput"], [data-testid="stDateInput"],
+    [data-testid="stSelectbox"], [data-testid="stColorPicker"],
+    [data-testid="stCustomComponentV1"], .kst-x) {
+    pointer-events: none !important;
+    opacity: 0.5 !important;
+}
+</style>"""
+
+
+@st.fragment(run_every=0.3)
+def _resume_search():
+    """After a fund was deleted: this run ends (so its tab disappears), then the
+    held search starts in the next one."""
+    st.session_state["_resume_tick"] += 1
+    if st.session_state["_resume_tick"] >= 2:
+        st.rerun()
+
+
 def main():
     _init(); _top_bar()
     st.markdown(_T("app_description"))
     st.write("")
     _period()
-    _fund_tabs()
+    pending = _fund_tabs()
     st.write("")
     if _run_button():
+        st.markdown(_LOCK_CSS, unsafe_allow_html=True)
         with st.spinner(""): _analyse()
         st.rerun()
     _results()
     st.divider()
     st.caption(_T("edinet_attribution"))
+    pending = [(cv, f) for cv, f in pending if int(cv.get("seq", -1)) != f.get("_sym_last_seq")]
+    if st.session_state.pop("_hold_search", False) and pending:
+        st.session_state["_resume_tick"] = 0
+        _resume_search()
+    elif any([handle_fund(cv, f) == "new_results" for cv, f in pending]):
+        st.rerun()
 
 if __name__ == "__main__":
     main()
