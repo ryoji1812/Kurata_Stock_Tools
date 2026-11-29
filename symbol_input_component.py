@@ -209,7 +209,6 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         rid   = cv.get("row_id")
         if not query:
             return "none"
-        fund["_sym_last_seq"] = seq
         results = search_suggestions(query, st.session_state.get("user_country", "JP"))
         fund["_sym_search_results"] = {
             "single":       True,
@@ -218,6 +217,9 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
             "seq":          seq,
             "auto_confirm": action == "search_now" and not has_japanese(query),
         }
+        # Mark as handled only after the results are stored: if another action
+        # interrupts the search, the next run searches again.
+        fund["_sym_last_seq"] = seq
         return "new_results"
 
     if action == "bulk_paste":
@@ -225,7 +227,6 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
             return "none"
         tickers = cv.get("tickers", [])
         row_ids = cv.get("row_ids", [])
-        fund["_sym_last_seq"] = seq
         country = st.session_state.get("user_country", "JP")
 
         confirmed_syms = {
@@ -264,10 +265,13 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
             if sym:
                 seen.add(sym)
 
+        for item, ticker in zip(bulk, tickers):
+            item["input"] = ticker   # lets a rebuilt table put the row back
         fund["_sym_search_results"] = {
             "bulk": True, "results": bulk, "seq": seq,
         }
         fund["_dup_notice"] = dupes if dupes else []
+        fund["_sym_last_seq"] = seq
         return "new_results"
 
     if action == "rows_update":
@@ -503,7 +507,8 @@ try{
              {attributes:true,attributeFilter:['style','data-theme','class']});
 }catch(e){}
 /* ── State ────────────────────────────────────────── */
-let rows=[], labels={}, seq=0, lastSrSeq=-1, initialized=false, _rid=0;
+/* seq starts from the clock: a rebuilt table must not reuse numbers Python has already handled */
+let rows=[], labels={}, seq=Date.now(), lastSrSeq=-1, initialized=false, _rid=0;
 let weightMode=false;
 const _sugData={}; /* rowId -> sug array; avoids JSON-in-HTML attribute issues */
 let _sugHovered=false;
@@ -969,10 +974,18 @@ function onRender(a, theme){
         _renderSuggestionsFor(row);
       }
     } else if(sr.bulk){
-      let changed=false;
+      let changed=false; const rid0=_rid;
       for(const item of(sr.results||[])){
-        const row=rows.find(r=>r.id===item.row_id);
-        if(!row)continue;
+        let row=rows.find(r=>r.id===item.row_id);
+        if(!row){
+          /* the table was rebuilt during the search (another fund was deleted): put the row
+             back. An id this table has already issued was removed by the user → skip */
+          if(item.row_id<rid0||!item.input)continue;
+          row=nr(item.input); row.id=item.row_id; _rid=Math.max(_rid,row.id+1);
+          const last=rows[rows.length-1];
+          if(last&&!last.confirmed&&!last.inp) rows.splice(rows.length-1,0,row); else rows.push(row);
+          changed=true;
+        }
         row.searching=false;
         if(item.duplicate){
           row.duplicate=true;row.notFound=false;
