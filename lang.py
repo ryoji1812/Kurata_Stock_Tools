@@ -104,6 +104,16 @@ _L: dict[str, dict[str, str]] = {
             "安定した計算と正しい形の図にするため、リスクには値動きのぶれを抑える補正をかけており、"
             "この表の値とは少し異なりますが、問題はありません。"
         ),
+        "err_no_price_data": "株価データのある銘柄がないため、分析できませんでした。上場廃止などの可能性があります。投資比率や分析期間も確認してください。問題がなければ、時間をおいて試してください。",
+        "asset_label":       "{code}（{name}）",
+        "note_period":       "分析期間：{start} 〜 {end}",
+        "note_missing":      "⚠️ {fund}：次の銘柄は株価データがないため、計算から除きました。上場廃止などの可能性があります。",
+        "note_reweighted":   "なお、指定した比率は、残りの銘柄で合計100%になるように配分し直しています。",
+        "note_dropped_fund": "⚠️ {fund}：株価データのある銘柄がないため、結果に含めていません。上場廃止などの可能性があります。",
+        "note_jumps":        "次の株価は、その月の前後でつながっていない可能性があります（上場廃止や会社の再編など）。",
+        "note_more":         "ほか{n}件",
+        "note_bench_none":   "{name}は、この期間のデータを取得できないため、比較に含めていません。",
+        "note_bench_start":  "{name}のデータは{month}からです。{name}の成績は、その期間だけで計算しています。",
         "data_note_title":   "データ期間についての注意（{funds}）",
         "data_note_sep":     "・",
         "data_note_ticker":  "「{sym} {name}」は{n}か月分",
@@ -324,6 +334,16 @@ _L: dict[str, dict[str, str]] = {
             "the risk is adjusted to dampen noise in price movements, so it differs slightly from this table — "
             "this is expected."
         ),
+        "err_no_price_data": "The analysis could not run because none of the stocks has price data. They may have been delisted. Please also check the weights and the analysis period. If nothing is wrong, try again later.",
+        "asset_label":       "{code} ({name})",
+        "note_period":       "Analysis period: {start} – {end}",
+        "note_missing":      "⚠️ {fund}: the following stocks were left out of the calculation because they have no price data. They may have been delisted.",
+        "note_reweighted":   " The specified weights were rescaled so that the remaining stocks add up to 100%.",
+        "note_dropped_fund": "⚠️ {fund}: not in the results, because none of its stocks has price data. They may have been delisted.",
+        "note_jumps":        "These prices may not be continuous around that month (for example, because of a delisting or a reorganization).",
+        "note_more":         "{n} more",
+        "note_bench_none":   "{name} is not included in the comparison because its data is not available for this period.",
+        "note_bench_start":  "{name} data starts in {month}. Its performance is calculated for that period only.",
         "data_note_title":   "Note on data length ({funds})",
         "data_note_sep":     ", ",
         "data_note_ticker":  "\"{sym} {name}\" has {n} months",

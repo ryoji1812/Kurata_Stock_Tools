@@ -14,7 +14,7 @@ import streamlit.components.v1 as components
 
 from lang import get_text, _L
 from symbol_input_component import render_symbol_table, handle_fund
-from analysis import run_analysis
+from analysis import run_analysis, NoPriceDataError
 import charts_altair as ca
 import charts_mpl    as cm
 from downloads import (
@@ -385,6 +385,10 @@ def _top_bar():
 
 
 
+# Without min_value the date inputs only accept ±10 years around their first value
+_MIN_DATE = date(2000, 1, 1)
+
+
 def _period():
     st.markdown(
         f"<h3>{_T('section_period_settings')}</h3>",
@@ -396,6 +400,7 @@ def _period():
         sd = st.date_input(
             _T("label_start_date"),
             value=st.session_state.start_date,
+            min_value=_MIN_DATE,
             max_value=today,
             key="sd_cal",
         )
@@ -404,6 +409,7 @@ def _period():
         ed = st.date_input(
             _T("label_end_date"),
             value=min(st.session_state.end_date, today),
+            min_value=_MIN_DATE,
             max_value=today,
             key="ed_cal",
         )
@@ -820,6 +826,7 @@ def _analyse():
                         if fund.get("weight_mode") == "fixed" else None),
         })
 
+    st.session_state.pop("_run_error", None)
     msgs = []; ph = st.empty()
     def _p(m): msgs.append(m); ph.info("  \n".join(msgs))
     try:
@@ -853,6 +860,8 @@ def _analyse():
             chart_bytes[png] = cm.mpl_efficient_frontier(res, L, fund_idx=fi)
         st.session_state.chart_bytes = chart_bytes
         _autosave(res, L, chart_bytes)
+    except NoPriceDataError:
+        st.session_state["_run_error"] = _T("err_no_price_data")
     except Exception as e:
         ph.error(f"{_T('analysis_error')}: {e}"); raise
     finally:
@@ -903,6 +912,66 @@ def _data_period_notes(res):
     return notes
 
 
+def _asset_label(res, sym: str) -> str:
+    """"7203（トヨタ自動車）": securities code for Japanese stocks, symbol for the others."""
+    name, country = "", ""
+    for fr in res.funds:
+        hit = fr.confirmed_df[fr.confirmed_df["symbol"] == sym]
+        if len(hit):
+            name, country = hit.iloc[0].get("name", ""), hit.iloc[0].get("country", "")
+            break
+    if st.session_state.lang == "JP":
+        name = jp_name_for(sym) or name
+    code = sym.rsplit(".", 1)[0] if country == "JP" else sym
+    return _T("asset_label").format(code=code, name=name) if name else code
+
+
+def _month_label(d) -> str:
+    return f"{d.year}年{d.month}月" if st.session_state.lang == "JP" else d.strftime("%b %Y")
+
+
+_JUMP_UP, _JUMP_DOWN, _JUMP_MAX_SHOWN = 9.0, -0.9, 8   # 10x or -90% within one month
+
+
+def _price_jumps(res) -> list[str]:
+    """"code（name） month" where the price series looks broken (delisted and relisted
+    company, reorganization not reflected, ...)."""
+    events = []
+    for sym in dict.fromkeys(t for fr in res.funds for t in fr.fund_tickers):
+        r = res.prices[sym].pct_change(fill_method=None)
+        events += [(sym, d) for d in r.index[(r > _JUMP_UP) | (r < _JUMP_DOWN)]]
+    shown = [f"{_asset_label(res, s)} {_month_label(d)}" for s, d in events[:_JUMP_MAX_SHOWN]]
+    if len(events) > len(shown):
+        shown.append(_T("note_more").format(n=len(events) - len(shown)))
+    return shown
+
+
+def _result_notes(res):
+    """Analysed period and what the reader should know about the data."""
+    st.caption(_T("note_period").format(start=res.start_date.replace("-", "/"),
+                                        end=res.end_date.replace("-", "/")))
+    for fr in res.funds:
+        if getattr(fr, "missing_symbols", None):
+            msg = _T("note_missing").format(fund=fr.fund_name)
+            if fr.reweighted:
+                msg += _T("note_reweighted")
+            st.warning(msg + "\n\n" + "\n".join(f"- {_asset_label(res, s)}" for s in fr.missing_symbols))
+    for name in getattr(res, "dropped_funds", []):
+        st.warning(_T("note_dropped_fund").format(fund=name))
+    jumps = _price_jumps(res)
+    if jumps:
+        st.info(_T("note_jumps") + "\n\n" + "\n".join(f"- {j}" for j in jumps))
+    first = min(res.prices[t].first_valid_index() for fr in res.funds for t in fr.fund_tickers)
+    for b in _load_benchmarks(BENCHMARKS_PATH, res.user_country)[1]:
+        if b["symbol"] not in res.bench_tickers:
+            st.info(_T("note_bench_none").format(name=b["name"]))
+            continue
+        b0 = res.prices[b["symbol"]].first_valid_index()
+        if b0 > first:
+            st.info(_T("note_bench_start").format(name=b["name"],
+                                                  month=_month_label(b0)))
+
+
 def _frontier_shown(res, fr) -> bool:
     """Min weight only constrains optimized funds; specified weights are drawn as is."""
     return getattr(fr, "fixed_weights", False) or res.min_weight <= 0
@@ -913,6 +982,7 @@ def _results():
     if res is None: return
     L = _L[st.session_state.lang]
     st.divider()
+    _result_notes(res)
 
     # ── Per-fund weights ─────────────────────────────────────────────────
     any_fixed = any(getattr(fr, "fixed_weights", False) for fr in res.funds)
@@ -1057,6 +1127,8 @@ def main():
         st.markdown(_LOCK_CSS, unsafe_allow_html=True)
         with st.spinner(""): _analyse()
         st.rerun()
+    if st.session_state.get("_run_error"):
+        st.error(st.session_state["_run_error"])
     _results()
     st.divider()
     st.caption(_T("edinet_attribution"))
