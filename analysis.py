@@ -21,6 +21,10 @@ from pypfopt import EfficientFrontier, expected_returns, risk_models
 from symbol_resolver import _yahoo_jp_fetch_monthly, _infer_country_from_symbol
 
 
+class NoPriceDataError(ValueError):
+    """No fund has any asset with price data."""
+
+
 # ── Result containers ─────────────────────────────────────────────────────────
 
 @dataclass
@@ -39,11 +43,11 @@ class FundResult:
     portfolio_returns:  pd.Series
     mu:                 pd.Series
     S:                  pd.DataFrame
-    # Data-length diagnostics (months of price data)
+    # Data-length diagnostics (months within the analysis period)
     period_months:      int = 0                # months in the analysis period
     risk_months:        int = 0                # months used for the covariance
     risk_zero_filled:   bool = False           # missing months were filled with 0%
-    risk_start:         str = ""               # first month all assets have prices (YYYY-MM-DD)
+    risk_start:         str = ""               # first month all assets have returns (YYYY-MM-DD)
     data_months:        dict[str, int] = field(default_factory=dict)
     # User-specified weights: no optimization. opt_* is the max-Sharpe portfolio
     # of the same assets (the ★ on the frontier); the fund itself is drawn as ◆.
@@ -51,6 +55,9 @@ class FundResult:
     opt_return:         float | None = None
     opt_volatility:     float | None = None
     opt_sharpe:         float | None = None
+    # Entered symbols without price data (left out of the calculation)
+    missing_symbols:    list[str] = field(default_factory=list)
+    reweighted:         bool = False           # specified weights rescaled to 100% because of them
 
 
 @dataclass
@@ -77,6 +84,7 @@ class AnalysisResult:
     # Returns & metrics
     bench_returns:     pd.DataFrame
     comparison_df:     pd.DataFrame           # full perf table
+    dropped_funds:     list[str] = field(default_factory=list)   # funds without any price data
 
     # ── Legacy single-fund accessors (for backward compat) ────────────────
     @property
@@ -258,9 +266,14 @@ def run_analysis(
     all_fund_tickers_unique = sorted(set(all_fund_tickers))
     all_tickers = sorted(set(all_fund_tickers_unique + benchmark_tickers))
 
+    # Monthly returns need the previous month's close, so fetch from the month before the
+    # start date. (Yahoo leaves out the first month when the start is mid-month.)
+    first_month = pd.Timestamp(start_date).replace(day=1)
+    fetch_start = (first_month - pd.DateOffset(months=1)).strftime("%Y-%m-%d")
+
     prices_raw = yf.download(
         all_tickers,
-        start    = start_date,
+        start    = fetch_start,
         end      = end_date,
         interval = "1mo",
         progress = False,
@@ -281,7 +294,7 @@ def run_analysis(
         if _infer_country_from_symbol(t) == "JP":
             _progress(L.get("step_download", "Downloading prices...")
                       + f" ({t} → Yahoo Finance Japan…)")
-            jp_s = _yahoo_jp_fetch_monthly(t, start_date, end_date)
+            jp_s = _yahoo_jp_fetch_monthly(t, fetch_start, end_date)
             if not jp_s.empty:
                 prices[t] = jp_s.reindex(prices.index, method="ffill")
 
@@ -318,7 +331,7 @@ def run_analysis(
                 fx_invert = False
             if fx_ticker not in _fx_cache:
                 fx_raw = yf.download(
-                    fx_ticker, start=start_date, end=end_date,
+                    fx_ticker, start=fetch_start, end=end_date,
                     interval="1mo", progress=False, auto_adjust=True,
                 )
                 if isinstance(fx_raw.columns, pd.MultiIndex):
@@ -334,6 +347,7 @@ def run_analysis(
 
     # ── Step 3–7: Optimize each fund ──────────────────────────────────────
     fund_results: list[FundResult] = []
+    dropped_funds: list[str] = []
 
     for fi_idx, fi in enumerate(fund_inputs):
         fund_name = fi["name"]
@@ -341,12 +355,16 @@ def run_analysis(
         f_tickers = [t for t in cdf["symbol"].dropna().unique().tolist()
                      if t in prices.columns]
 
-        if not f_tickers:
+        missing = [t for t in cdf["symbol"].dropna().unique() if t not in f_tickers]
+        fixed   = fi.get("weights")   # user-specified weights → min weight does not apply
+        if not f_tickers or (fixed and sum(fixed.get(t, 0.0) for t in f_tickers) <= 0):
+            dropped_funds.append(fund_name)
             continue
 
         _progress(L.get("step_shortterm", "Checking short-term assets...")
                   + (f" ({fund_name})" if len(fund_inputs) > 1 else ""))
-        month_counts = prices[f_tickers].notna().sum()
+        in_period    = prices.loc[prices.index >= first_month, f_tickers].notna()
+        month_counts = in_period.sum()
         short_term = [t for t in f_tickers if month_counts[t] < min_req_months]
 
         _progress(L.get("step_mdd", "Computing max drawdown...")
@@ -376,12 +394,11 @@ def run_analysis(
         S = risk_models.CovarianceShrinkage(
             _ret_cov, returns_data=True, frequency=12
         ).ledoit_wolf()
-        # First month with a price for every asset (= the start date that aligns the period)
-        risk_start = (_ret_cov.index.min() - pd.DateOffset(months=1)
+        # First month with a return for every asset (= the start date that aligns the period)
+        risk_start = (_ret_cov.index.min()
                       if not risk_zero_filled and len(_ret_cov) else None)
 
         n_assets = len(f_tickers)
-        fixed = fi.get("weights")   # user-specified weights → min weight does not apply
         eff_min_w = 0.0 if fixed else (min(min_weight, 1.0 / n_assets) if n_assets > 0 else min_weight)
         opt_rfr = risk_free_rate if float(mu.max()) > risk_free_rate else 0.0
 
@@ -438,9 +455,8 @@ def run_analysis(
             portfolio_returns  = pf_returns,
             mu                 = mu,
             S                  = S,
-            # Counted in months of prices (n returns = n + 1 prices), as in month_counts
-            period_months      = int(prices[f_tickers].notna().any(axis=1).sum()),
-            risk_months        = len(_ret_cov) + 1,
+            period_months      = int(in_period.any(axis=1).sum()),
+            risk_months        = len(_ret_cov),
             risk_zero_filled   = risk_zero_filled,
             risk_start         = risk_start.strftime("%Y-%m-%d") if risk_start is not None else "",
             data_months        = {t: int(month_counts[t]) for t in f_tickers},
@@ -448,7 +464,12 @@ def run_analysis(
             opt_return         = float(opt_perf[0]) if opt_perf else None,
             opt_volatility     = float(opt_perf[1]) if opt_perf else None,
             opt_sharpe         = float(opt_perf[2]) if opt_perf else None,
+            missing_symbols    = missing,
+            reweighted         = bool(fixed) and any(fixed.get(t, 0.0) > 0 for t in missing),
         ))
+
+    if not fund_results:
+        raise NoPriceDataError("no price data")
 
     # ── Step 8: Risk metrics + comparison table ───────────────────────────
     _progress(L.get("step_risk", "Computing risk metrics..."))
@@ -506,4 +527,5 @@ def run_analysis(
         benchmark_labels   = benchmark_labels,
         bench_returns      = bench_returns,
         comparison_df      = comparison_df,
+        dropped_funds      = dropped_funds,
     )
