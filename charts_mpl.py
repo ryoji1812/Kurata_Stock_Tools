@@ -18,6 +18,7 @@ import pandas as pd
 from pypfopt import EfficientFrontier
 
 from analysis import AnalysisResult
+from charts_altair import _FUND_COLORS
 
 FIG_W, FIG_H  = 12, 6
 DPI           = 120
@@ -34,10 +35,6 @@ _FIXED_COLOR  = "#1F2937"   # charcoal — user-specified weights (◆, white ed
 # Per-benchmark defaults (cycling)
 _BENCH_COLORS_M = ["#E67E22", "#16A085", "#8E44AD", "#E74C3C", "#2C3E50"]
 _DEFAULT_BENCH_STYLES = ["dashed", "dotted", "dashdot", "solid", "dashed"]
-
-# Per-fund defaults
-_FUND_COLORS = ["#2563EB", "#E74C3C", "#16A085", "#8E44AD",
-                "#F39C12", "#1ABC9C", "#E67E22", "#3498DB"]
 
 STYLE_TO_LS = {
     "solid": "-", "dashed": "--", "dotted": ":", "dashdot": "-.",

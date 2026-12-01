@@ -23,6 +23,7 @@ from downloads import (
 )
 from cloud_backup import upload_to_drive_async
 from charts_altair import DEFAULT_COLORS as _ALT_DEFAULTS, DEFAULT_STYLES as _ALT_STYLE_DEFAULTS
+from charts_altair import _FUND_COLORS
 from analysis import _load_benchmarks
 from edinet_codelist import jp_name_for
 
@@ -456,9 +457,6 @@ def _advanced():
 
 # ── Multi-fund vertical tabs ────────────────────────────────────────────────
 
-_FUND_COLORS = ["#2563EB", "#E74C3C", "#16A085", "#8E44AD",
-                "#F39C12", "#1ABC9C", "#E67E22", "#3498DB"]
-
 
 def _fund_tabs():
     """Render the multi-fund tab interface using st.tabs().
@@ -722,15 +720,13 @@ _STYLE_KEYS = ["solid", "dashed", "dotted", "dashdot"]
 
 
 def _get_custom_colors() -> dict:
-    _FUND_COLORS_DEFAULT = ["#2563EB", "#E74C3C", "#16A085", "#8E44AD",
-                            "#F39C12", "#1ABC9C", "#E67E22", "#3498DB"]
     funds = st.session_state.funds
     fund_colors = []
     fund_styles = []
     for i, fund in enumerate(funds):
         fid = fund["id"]
         fund_colors.append(st.session_state.get(
-            f"_cp_fund_{fid}", _FUND_COLORS_DEFAULT[i % len(_FUND_COLORS_DEFAULT)]))
+            f"_cp_fund_{fid}", _FUND_COLORS[i % len(_FUND_COLORS)]))
         fund_styles.append(st.session_state.get(f"_sel_fund_style_{fid}", "solid"))
     return {
         "fund_colors": fund_colors,
