@@ -28,8 +28,9 @@ _BENCH_COLORS = ["#E67E22", "#16A085", "#8E44AD", "#E74C3C", "#2C3E50"]
 _DEFAULT_BENCH_STYLES = ["dashed", "dotted", "dashdot", "solid", "dashed"]
 
 # Per-fund defaults
-_FUND_COLORS = ["#2563EB", "#E74C3C", "#16A085", "#8E44AD",
-                "#F39C12", "#1ABC9C", "#E67E22", "#3498DB"]
+# (clearly different from _BENCH_COLORS; also used by app.py and charts_mpl.py)
+_FUND_COLORS = ["#2563EB", "#E74C3C", "#9333EA", "#DB2777",
+                "#0EA5E9", "#8B5E3C", "#65A30D", "#64748B"]
 
 STYLE_TO_DASH = {
     "solid": [], "dashed": [6, 4], "dotted": [2, 2], "dashdot": [8, 4, 2, 4],
