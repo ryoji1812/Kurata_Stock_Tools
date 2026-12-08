@@ -275,20 +275,42 @@ def _inject_date_js():
 # MutationObserver re-inserts the "×" whenever Streamlit re-renders the tabs;
 # each rerun only refreshes the fund-id list (window.__kstTabClose.fids).
 _TAB_CLOSE_INSTALL = r"""
-if (!window.__kstTabClose) {
-  const S = window.__kstTabClose = { fids: [], hint: '' };
+(function () {
+  // A page opened before this version may still run the old installer: silence it
+  const OLD = window.__kstTabClose;
+  if (OLD && OLD.v !== 2) { OLD.apply = () => {}; OLD.fids = []; }
+  if (window.__kstTabClose && window.__kstTabClose.v === 2) return;
+  const S = window.__kstTabClose = { v: 2, fids: [], names: [], closable: false, hint: '' };
+  // Streamlit's own label of a tab (kept as is: changing it would reset the selected tab)
+  const label = t => t.querySelector(':scope > [data-testid="stMarkdownContainer"]');
   // role="tablist" is the ARIA role, stable across Streamlit's tab implementations
   const fundList = () => [...document.querySelectorAll('[role="tablist"]')]
-    .find(l => { const t = l.querySelector('[role="tab"]');
-                 return t && /^(ファンド|Fund) 1$/.test(t.innerText.replace('×', '').trim()); });
+    .find(l => { const t = l.querySelector('[role="tab"]'), m = t && label(t);
+                 return m && /^(ファンド|Fund) 1$/.test(m.textContent.trim()); });
   S.apply = () => {
     const list = fundList();
     if (!list) return;
     const tabs = [...list.querySelectorAll('[role="tab"]')];
     tabs.forEach((tab, i) => {
-      let x = tab.querySelector(':scope .kst-x');
-      const fid = (S.fids.length > 1 && i < S.fids.length) ? S.fids[i] : null;
-      if (!fid) { if (x) x.remove(); return; }
+      const fid = i < S.fids.length ? S.fids[i] : null;
+      // fund name shown instead of the fixed label ("ファンド 1"); blank → fixed label
+      const m = label(tab), name = fid ? (S.names[i] || '').trim() : '';
+      let n = tab.querySelector(':scope > .kst-name');
+      if (name && m && name !== m.textContent.trim()) {
+        if (!n) {
+          n = document.createElement('span'); n.className = 'kst-name';
+          tab.insertBefore(n, m.nextSibling);
+        }
+        if (n.textContent !== name) n.textContent = name;
+        if (n.title !== name) n.title = name;
+        if (!tab.classList.contains('kst-named')) tab.classList.add('kst-named');
+      } else {
+        if (n) n.remove();
+        if (tab.classList.contains('kst-named')) tab.classList.remove('kst-named');
+      }
+      // "×" (no "×" when only one fund is left)
+      let x = tab.querySelector(':scope > .kst-x');
+      if (!fid || !S.closable) { if (x) x.remove(); return; }
       if (!x) {
         x = document.createElement('span');
         x.className = 'kst-x'; x.textContent = '×'; x.setAttribute('role', 'button');
@@ -305,20 +327,24 @@ if (!window.__kstTabClose) {
       if (x.title !== S.hint) x.title = S.hint;
     });
   };
-  new MutationObserver(() => S.apply())
-    .observe(document.body, { subtree: true, childList: true });
-}
+  // only the newest installer acts (an older one left in the page must not fight it)
+  new MutationObserver(() => { if (window.__kstTabClose === S) S.apply(); })
+    .observe(document.body, { subtree: true, childList: true, characterData: true });
+})();
 """
 
 
-def _inject_tab_close_js(fund_ids: list[str], hint: str) -> None:
+def _inject_tab_close_js(fund_ids: list[str], names: list[str], closable: bool, hint: str) -> None:
     components.html(f"""<script>
     (function () {{
       const P = window.parent;
       P.Function({json.dumps(_TAB_CLOSE_INSTALL)})();
-      P.__kstTabClose.fids = {json.dumps(fund_ids)};
-      P.__kstTabClose.hint = {json.dumps(hint)};
-      P.__kstTabClose.apply();
+      const S = P.__kstTabClose;
+      S.fids = {json.dumps(fund_ids)};
+      S.names = {json.dumps(names, ensure_ascii=False)};
+      S.closable = {json.dumps(closable)};
+      S.hint = {json.dumps(hint)};
+      S.apply();
     }})();
     </script>""", height=0)
 
@@ -483,7 +509,8 @@ def _fund_tabs():
 
     # Tab labels must be 100% STABLE across reruns — st.tabs() resets
     # to the first tab whenever ANY label string changes.
-    # Use fixed index-based labels; the user-chosen name is shown inside.
+    # Use fixed index-based labels; the fund names are shown in the browser over
+    # them (_TAB_CLOSE_INSTALL), which leaves the labels and the selected tab alone.
     tab_labels = [f"{_T('fund_default_name')} {i+1}" for i in range(len(funds))]
 
     # Append fixed benchmark tabs
@@ -520,6 +547,17 @@ def _fund_tabs():
             cursor: pointer;
         }
         .kst-x:hover { opacity: 1; background: rgba(128, 128, 128, 0.22); }
+
+        /* Fund name shown on the tab instead of "ファンド 1" (long names end in "…") */
+        .kst-named > [data-testid="stMarkdownContainer"] { display: none; }
+        .kst-name {
+            display: inline-block;
+            max-width: min(12em, 40vw);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            vertical-align: bottom;
+        }
 
         /* "比率を指定" checkbox: centered in its column next to the fund name */
         [data-testid="stColumn"]:has([class*="st-key-weight_fixed_"]) [data-testid="stVerticalBlock"] {
@@ -696,10 +734,11 @@ def _fund_tabs():
     st.session_state.color_bench = bench_colors
     st.session_state.style_bench = bench_styles
 
-    # "×" on fund tabs (after the tabs so the 0-height iframe can't shift the
-    # "+" overlay); an empty id list removes them when only one fund is left
-    _inject_tab_close_js([f["id"] for f in funds] if n_funds > 1 else [],
-                         _T("hint_close_fund"))
+    # Fund names and "×" on the fund tabs (after the tabs so the 0-height iframe
+    # can't shift the "+" overlay); no "×" when only one fund is left
+    _inject_tab_close_js([f["id"] for f in funds],
+                         [st.session_state.get(f"fund_name_{f['id']}", f["name"]) for f in funds],
+                         n_funds > 1, _T("hint_close_fund"))
     # While the delete dialog is open no search runs (its buttons would be ignored)
     return [] if dialog_open else pending
 
