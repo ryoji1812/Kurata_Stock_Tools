@@ -9,6 +9,7 @@ Returns an AnalysisResult dataclass with everything needed for charts/downloads.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable
@@ -290,6 +291,23 @@ def run_analysis(
     # Yahoo Finance 国際 API にない JP 株への価格フォールバック
     _missing = [t for t in all_fund_tickers_unique
                 if t not in prices.columns or prices[t].isna().all()]
+    # Fukuoka / Sapporo-only stocks have no Tokyo (.T) prices: try the same 4-digit code
+    # there, in one batch (letters in a code: ".F" may be a Frankfurt symbol, so skipped)
+    _alt = {t: [f"{t[:4]}.F", f"{t[:4]}.S"] for t in _missing
+            if re.match(r"^[0-9]{4}\.T$", t)}
+    if _alt:
+        try:
+            raw = yf.download(sorted({a for v in _alt.values() for a in v}), start=fetch_start,
+                              end=end_date, interval="1mo", progress=False, auto_adjust=True)
+            alt_px = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
+            for t, cands in _alt.items():
+                for a in cands:
+                    if a in alt_px.columns and alt_px[a].notna().any():
+                        prices[t] = alt_px[a].reindex(prices.index)
+                        break
+        except Exception:
+            pass
+        _missing = [t for t in _missing if t not in prices.columns or prices[t].isna().all()]
     for t in _missing:
         if _infer_country_from_symbol(t) == "JP":
             _progress(L.get("step_download", "Downloading prices...")
