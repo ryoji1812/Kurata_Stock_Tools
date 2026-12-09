@@ -197,7 +197,7 @@ _L: dict[str, dict[str, str]] = {
         "col_var":         "VaR(95%)",
         "col_cvar":        "CVaR(95%)",
         "col_ir":          "情報比率",
-        "col_ticker_name": "銘柄名/証券コード",
+        "col_ticker_name": "証券コード/銘柄名",
         "col_weight":      "投資比率 (%)",
         "col_total":       "合計",
         # ── Chart axis / legend labels ─────────────────────────────────────
