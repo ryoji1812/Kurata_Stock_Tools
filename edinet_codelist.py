@@ -162,7 +162,7 @@ def _by_code() -> dict[str, dict]:
     return {r["code"]: r for r in load_codelist()}
 
 
-_JP_SYMBOL_RE = re.compile(r"^([0-9A-Z]{4})\.(T|OS|FK)$")
+_JP_SYMBOL_RE = re.compile(r"^([0-9A-Z]{4})\.(T|OS|FK|F|S)$")
 
 
 def jp_name_for(symbol: str) -> str:

@@ -100,7 +100,7 @@ _SUFFIX_TO_COUNTRY: dict[str, str] = {
 # ── Country → candidate suffixes to try when search fails ───────────────────
 # Used as a 4th search strategy in search_suggestions()
 _COUNTRY_SUFFIXES: dict[str, list[str]] = {
-    "JP": [".T", ".OS", ".FK"],
+    "JP": [".T", ".F", ".S"],
     "GB": [".L"],
     "HK": [".HK"],
     "DE": [".DE", ".F"],
@@ -121,6 +121,9 @@ _COUNTRY_SUFFIXES: dict[str, list[str]] = {
 
 def _infer_country_from_symbol(symbol: str) -> str | None:
     sym = symbol.upper()
+    # a 4-digit code on ".F" / ".S" is Fukuoka / Sapporo (Frankfurt symbols are not all digits)
+    if re.match(r"^[0-9]{4}\.(F|S)$", sym):
+        return "JP"
     for suffix in sorted(_SUFFIX_TO_COUNTRY, key=len, reverse=True):
         if sym.endswith(suffix.upper()):
             return _SUFFIX_TO_COUNTRY[suffix]
@@ -150,16 +153,25 @@ def _yahoo_search_cached(query: str, count: int = 20) -> list[dict]:
     return []
 
 
+# Yahoo search writes Fukuoka / Sapporo listings as "9942@F.T" / "2218@S.T", but their
+# prices are under "9942.F" / "2218.S" (the "@" symbols have no price data)
+_JP_REGIONAL_RE = re.compile(r"^([0-9][0-9A-Z]{3})@(F|S)\.T$")
+_JP_REGIONAL_EXCH = {"F": "FKA", "S": "SAP"}
+
+
 def _extract_equities(quotes: list[dict]) -> list[dict]:
-    return [
-        {
-            "symbol":   q.get("symbol", ""),
-            "name":     q.get("shortname") or q.get("longname") or "",
-            "exchange": (q.get("exchange") or "").upper(),
-        }
-        for q in quotes
-        if q.get("quoteType") == "EQUITY"
-    ]
+    out = []
+    for q in quotes:
+        if q.get("quoteType") != "EQUITY":
+            continue
+        sym  = q.get("symbol", "")
+        exch = (q.get("exchange") or "").upper()
+        m = _JP_REGIONAL_RE.match(sym.upper())
+        if m:
+            sym, exch = f"{m.group(1)}.{m.group(2)}", _JP_REGIONAL_EXCH[m.group(2)]
+        out.append({"symbol": sym, "name": q.get("shortname") or q.get("longname") or "",
+                    "exchange": exch})
+    return out
 
 
 def _score_candidates(candidates: list[dict], preferred_country: str) -> list[dict]:
@@ -430,7 +442,7 @@ def best_match(query: str, preferred_country: str) -> dict | None:
     # --- Fallback: try yfinance directly ---
     # Useful for JP stocks not indexed by Yahoo Finance search (e.g. 7817)
     suffixes_for_country = {
-        "JP": [".T", ".OS"],
+        "JP": [".T", ".F", ".S"],
         "US": [],
         "GB": [".L"],
         "HK": [".HK"],
