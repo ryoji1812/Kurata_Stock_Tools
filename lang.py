@@ -170,9 +170,15 @@ _L: dict[str, dict[str, str]] = {
         "section_cum_bar":  "累積リターン比較",
         "desc_cum_bar":     "分析期間全体の合計リターンを棒グラフで比較します。",
         "section_frontier": "効率的フロンティア",
+        "label_show_assets": "銘柄の点を表示",
+        "help_show_assets":  "オフにすると、全ファンドの図とダウンロードするPNGから銘柄の点を消します。計算結果は変わりません。",
         "desc_frontier": (
             "横軸がリスク（値動きの大きさ）、縦軸がリターン（利益率）です。"
             "黄色の■が今回の最適ポートフォリオ、赤い点は大きな下落を経験した銘柄です。"
+        ),
+        "desc_frontier_no_assets": (
+            "横軸がリスク（値動きの大きさ）、縦軸がリターン（利益率）です。"
+            "黄色の■が今回の最適ポートフォリオです。"
         ),
         "msg_frontier_hidden": (
             "最小投資比率（{pct}%）を設定しているため、効率的フロンティアの図は表示していません。"
@@ -401,9 +407,15 @@ _L: dict[str, dict[str, str]] = {
         "section_cum_bar":  "Cumulative Return Comparison",
         "desc_cum_bar":     "Total return over the full analysis period, shown as a bar chart.",
         "section_frontier": "Efficient Frontier",
+        "label_show_assets": "Show stock points",
+        "help_show_assets":  "When off, the stock points are left out of every fund's chart and of the PNGs to download. The results do not change.",
         "desc_frontier": (
             "X-axis = risk (volatility), Y-axis = expected return. "
             "Yellow ■ = optimal portfolio. Red dots = assets that experienced large drawdowns."
+        ),
+        "desc_frontier_no_assets": (
+            "X-axis = risk (volatility), Y-axis = expected return. "
+            "Yellow ■ = optimal portfolio."
         ),
         "msg_frontier_hidden": (
             "The Efficient Frontier chart is not shown because a minimum weight ({pct}%) is set. "

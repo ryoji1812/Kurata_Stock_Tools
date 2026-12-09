@@ -122,7 +122,8 @@ def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None) -> 
 _MARKER_S = 36   # one marker size for every point and legend symbol (matplotlib's default dot size)
 
 
-def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0) -> bytes:
+def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
+                           show_assets: bool = True) -> bytes:
     fr = result.funds[fund_idx] if fund_idx < len(result.funds) else None
     if fr is None:
         fig, ax = plt.subplots(figsize=(10, 6))
@@ -162,7 +163,8 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0) -
         ax.plot(cml_x, cml_y, label=L["chart_cml"], color=_PF_COLOR)
 
     # Long-term assets
-    long_tickers = [t for t in fr.fund_tickers if t not in fr.short_term_tickers]
+    long_tickers = ([t for t in fr.fund_tickers if t not in fr.short_term_tickers]
+                    if show_assets else [])
     if long_tickers:
         vv = [float(np.sqrt(S.loc[t, t])) * 100 for t in long_tickers]
         rr = [float(mu[t]) * 100 for t in long_tickers]
@@ -178,12 +180,14 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0) -
 
     short_set = set(fr.short_term_tickers or [])
     mdd_set   = set(fr.knockout_tickers or [])
+    if not show_assets:
+        short_set = mdd_set = set()
     for tickers, kw, label, z in (
-        ([t for t in fr.short_term_tickers if t not in mdd_set],
+        ([t for t in fr.short_term_tickers if t not in mdd_set] if show_assets else [],
          dict(color=_SHORT_COLOR, marker="^"), L["chart_short_term"], 6),
-        ([t for t in fr.knockout_tickers if t not in short_set],
+        ([t for t in fr.knockout_tickers if t not in short_set] if show_assets else [],
          dict(color=_MDD_COLOR), L["chart_high_mdd"], 7),
-        ([t for t in fr.short_term_tickers if t in mdd_set],
+        ([t for t in fr.short_term_tickers if t in mdd_set] if show_assets else [],
          dict(color=_MDD_COLOR, marker="^"), L["chart_short_high_mdd"], 7),
     ):
         vv, rr = _pts(tickers)
