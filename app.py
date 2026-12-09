@@ -849,7 +849,8 @@ def _analyse():
         if not confirmed:
             continue
         cdf = pd.DataFrame([
-            dict(input=r["symbol"], symbol=r["symbol"], name=r.get("name", ""),
+            # same name as the fund table shows: the Japanese name when there is one
+            dict(input=r["symbol"], symbol=r["symbol"], name=r.get("name_ja") or r.get("name", ""),
                  exchange=r.get("exchange", ""), country=r.get("country", ""))
             for r in confirmed
         ])
