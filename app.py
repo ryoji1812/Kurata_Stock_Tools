@@ -892,8 +892,11 @@ def _analyse():
         for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
             if not _frontier_shown(res, fr):
                 continue
-            chart_bytes[png] = cm.mpl_efficient_frontier(res, L, fund_idx=fi)
+            chart_bytes[png] = cm.mpl_efficient_frontier(
+                res, L, fund_idx=fi, show_assets=st.session_state.get("ef_show_assets", True))
         st.session_state.chart_bytes = chart_bytes
+        st.session_state["_chart_lang"] = st.session_state.lang
+        st.session_state["_ef_png_assets"] = st.session_state.get("ef_show_assets", True)
         _autosave(res, L, chart_bytes)
     except NoPriceDataError:
         st.session_state["_run_error"] = _T("err_no_price_data")
@@ -1090,20 +1093,52 @@ def _results():
     def _frontier(fi, png):
         if not _frontier_shown(res, res.funds[fi]):
             st.markdown(hidden_msg); return
-        try: st.altair_chart(ca.chart_efficient_frontier(res, L, fund_idx=fi), use_container_width=True)
+        try: st.altair_chart(ca.chart_efficient_frontier(res, L, fund_idx=fi, show_assets=show_assets),
+                             use_container_width=True)
         except Exception as e: st.warning(str(e))
         if getattr(res.funds[fi], "fixed_weights", False):
             st.caption(_T("desc_frontier_fixed"))
         _dl(png)
 
+    st.session_state.setdefault("ef_show_assets", True)
+
+    def _frontier_head():
+        st.subheader(_T("section_frontier"))
+        st.markdown(_T("desc_frontier" if st.session_state["ef_show_assets"]
+                       else "desc_frontier_no_assets"))
+
+    def _asset_toggle(over_tabs: bool) -> bool:
+        """One switch for the stock points of every fund's chart (screen and PNG).
+        Shown at the right end of the fund tabs' row (over_tabs) or above the chart."""
+        st.markdown(f"""<style>
+        .st-key-ef_show_assets {{
+            align-self: flex-end !important; margin-left: auto !important;
+            width: fit-content !important; max-width: fit-content !important;
+            {"margin-bottom: -2.9rem !important; position: relative; z-index: 10;" if over_tabs else ""}
+        }}
+        @media (max-width: 640px) {{ .st-key-ef_show_assets {{ margin-bottom: 0 !important; }} }}
+        </style>""", unsafe_allow_html=True)
+        show = st.toggle(_T("label_show_assets"), key="ef_show_assets", help=_T("help_show_assets"))
+        if st.session_state.get("_ef_png_assets", True) != show:
+            # redraw the PNGs (in the language of the analysis, like the other PNGs)
+            Lc = _L[st.session_state.get("_chart_lang", st.session_state.lang)]
+            for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
+                if png in st.session_state.chart_bytes:
+                    st.session_state.chart_bytes[png] = cm.mpl_efficient_frontier(
+                        res, Lc, fund_idx=fi, show_assets=show)
+            st.session_state["_ef_png_assets"] = show
+        return show
+
     if not any(_frontier_shown(res, fr) for fr in res.funds):
         st.subheader(_T("section_frontier"))
         st.markdown(hidden_msg)
     elif len(res.funds) == 1:
-        _sec("section_frontier", "desc_frontier")
+        _frontier_head()
+        show_assets = _asset_toggle(over_tabs=False)
         _frontier(0, frontier_png_names(res)[0])
     else:
-        _sec("section_frontier", "desc_frontier")
+        _frontier_head()
+        show_assets = _asset_toggle(over_tabs=True)
         ef_tabs = st.tabs([fr.fund_name for fr in res.funds])
         for fi, (tab, png) in enumerate(zip(ef_tabs, frontier_png_names(res))):
             with tab:

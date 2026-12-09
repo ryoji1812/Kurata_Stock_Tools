@@ -187,7 +187,9 @@ def chart_cum_bar(result: AnalysisResult, L: dict, custom_colors: dict | None = 
 
 # ── 3. Efficient Frontier ─────────────────────────────────────────────────────
 
-def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0) -> alt.LayerChart:
+def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
+                             show_assets: bool = True) -> alt.LayerChart:
+    """show_assets=False leaves out the points of the individual stocks (display only)."""
     fr  = result.funds[fund_idx]
     mu  = fr.mu
     S   = fr.S
@@ -263,7 +265,8 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0)
     frontier_line = (
         alt.Chart(frontier_df)
         .mark_line(strokeDash=[6, 3], color="gray", strokeWidth=1.5)
-        .encode(x="vol:Q", y="ret:Q")
+        # axis titles here too: the asset points that also carry them may be hidden
+        .encode(x=alt.X("vol:Q", title=L["chart_risk"]), y=alt.Y("ret:Q", title=L["chart_return"]))
     )
 
     cml_line = (
@@ -272,7 +275,7 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0)
         .encode(x="vol:Q", y="ret:Q")
     )
 
-    if not asset_df.empty:
+    if show_assets and not asset_df.empty:
         asset_scatter = (
             alt.Chart(asset_df)
             .mark_point(size=80, filled=True, opacity=0.85)
