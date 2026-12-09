@@ -295,6 +295,7 @@ def run_analysis(
     # there, in one batch (letters in a code: ".F" may be a Frankfurt symbol, so skipped)
     _alt = {t: [f"{t[:4]}.F", f"{t[:4]}.S"] for t in _missing
             if re.match(r"^[0-9]{4}\.T$", t)}
+    _renamed: dict[str, str] = {}   # "9942.T" → "9942.F": the symbol whose prices are used
     if _alt:
         try:
             raw = yf.download(sorted({a for v in _alt.values() for a in v}), start=fetch_start,
@@ -303,11 +304,32 @@ def run_analysis(
             for t, cands in _alt.items():
                 for a in cands:
                     if a in alt_px.columns and alt_px[a].notna().any():
-                        prices[t] = alt_px[a].reindex(prices.index)
+                        prices[a] = alt_px[a].reindex(prices.index)
+                        _renamed[t] = a
                         break
         except Exception:
             pass
-        _missing = [t for t in _missing if t not in prices.columns or prices[t].isna().all()]
+        _missing = [t for t in _missing if t not in _renamed
+                    and (t not in prices.columns or prices[t].isna().all())]
+    if _renamed:
+        # results (tables, charts, files) show the symbol actually used, e.g. "9942.F"
+        prices = prices.drop(columns=[t for t in _renamed if t in prices.columns])
+
+        def _use_alt(fi: dict) -> dict:
+            c = fi["confirmed_df"].copy()
+            c["symbol"] = c["symbol"].replace(_renamed)
+            w = fi.get("weights")
+            if w:
+                w2: dict[str, float] = {}
+                for k, v in w.items():
+                    k2 = _renamed.get(k, k)
+                    w2[k2] = w2.get(k2, 0.0) + v
+                w = w2
+            return {**fi, "confirmed_df": c, "weights": w}
+
+        fund_inputs = [_use_alt(fi) for fi in fund_inputs]
+        all_confirmed_dfs = [fi["confirmed_df"] for fi in fund_inputs]
+        all_fund_tickers_unique = sorted({_renamed.get(t, t) for t in all_fund_tickers_unique})
     for t in _missing:
         if _infer_country_from_symbol(t) == "JP":
             _progress(L.get("step_download", "Downloading prices...")
