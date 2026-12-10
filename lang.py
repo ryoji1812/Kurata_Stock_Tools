@@ -8,8 +8,7 @@ _L: dict[str, dict[str, str]] = {
         # ── App ────────────────────────────────────────────────────────────
         "app_notice": (
             "本アプリは **日経ストックリーグ** 向けのポートフォリオ分析ツールです。"
-            "過去の株価データをもとに最適配分を計算し、**分析結果・データの提供のみ**を目的としています。"
-            "投資の利益を確実に保証するものではありません。"
+            "過去の株価データをもとに最適配分を計算し、分析結果・データの提供を目的としています。"
         ),
         "app_description": (
             "候補銘柄を入力すると、**シャープレシオ（リターン÷リスク）が最大**になる"
@@ -247,8 +246,8 @@ _L: dict[str, dict[str, str]] = {
     "EN": {
         "app_notice": (
             "This tool is designed for **Nikkei Stock League** portfolio analysis. "
-            "It calculates optimal allocations based on historical data and is intended solely "
-            "to **provide analysis and data** — it does not guarantee investment returns."
+            "It calculates optimal allocations based on historical data and is intended "
+            "to provide analysis and data."
         ),
         "app_description": (
             "Enter your candidate stocks and this tool automatically calculates the allocation "

@@ -933,8 +933,10 @@ function onRender(a, theme){
   labels=a.labels||labels;
   weightMode=!!a.weight_mode;
 
-  /* theme comes from ev.data.theme (not ev.data.args) */
-  if(theme) _theme = theme;
+  /* theme comes from ev.data.theme (not ev.data.args).
+     Applied at once: render() may be deferred while typing, and the colours
+     must not wait for it (applyTheme only sets CSS variables) */
+  if(theme){ _theme = theme; applyTheme(); }
 
   if(!initialized){
     initialized=true;
