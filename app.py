@@ -34,12 +34,18 @@ st.set_page_config(
 )
 
 st.markdown("""<style>
-/* Tab panel border */
+/* Tab panel: no border, but the same inner space as when it had one,
+   so the content reads as belonging to the tab */
 [role="tabpanel"] {
-    border: 1px solid rgba(49, 51, 63, 0.16);
-    border-top: none;
-    border-radius: 0 0 8px 8px;
     padding: 1rem !important;
+}
+.st-key-period_body {
+    padding: 0 1rem;
+}
+/* Phones: the width matters more than the inner space */
+@media (max-width: 640px) {
+    [role="tabpanel"] { padding: 1rem 0 !important; }
+    .st-key-period_body { padding: 0; }
 }
 </style>""", unsafe_allow_html=True)
 
@@ -407,8 +413,6 @@ def _top_bar():
         if sel != st.session_state.lang:
             st.session_state.lang = sel
             st.rerun()
-    st.info(_T("app_notice"), icon="ℹ️")
-    st.divider()
 
 
 
@@ -421,28 +425,30 @@ def _period():
         f"<h3>{_T('section_period_settings')}</h3>",
         unsafe_allow_html=True,
     )
-    today = date.today()
-    c1, c2 = st.columns(2)
-    with c1:
-        sd = st.date_input(
-            _T("label_start_date"),
-            value=st.session_state.start_date,
-            min_value=_MIN_DATE,
-            max_value=today,
-            key="sd_cal",
-        )
-        st.session_state.start_date = sd
-    with c2:
-        ed = st.date_input(
-            _T("label_end_date"),
-            value=min(st.session_state.end_date, today),
-            min_value=_MIN_DATE,
-            max_value=today,
-            key="ed_cal",
-        )
-        st.session_state.end_date = ed
-    _inject_date_js()
-    _advanced()
+    # same inner space as the fund tabs, so the input fields line up
+    with st.container(key="period_body"):
+        today = date.today()
+        c1, c2 = st.columns(2)
+        with c1:
+            sd = st.date_input(
+                _T("label_start_date"),
+                value=st.session_state.start_date,
+                min_value=_MIN_DATE,
+                max_value=today,
+                key="sd_cal",
+            )
+            st.session_state.start_date = sd
+        with c2:
+            ed = st.date_input(
+                _T("label_end_date"),
+                value=min(st.session_state.end_date, today),
+                min_value=_MIN_DATE,
+                max_value=today,
+                key="ed_cal",
+            )
+            st.session_state.end_date = ed
+        _inject_date_js()
+        _advanced()
 
 
 def _advanced():
@@ -1191,8 +1197,8 @@ def _resume_search():
 
 def main():
     _init(); _top_bar()
-    st.markdown(_T("app_description"))
-    st.write("")
+    st.caption(_T("app_description"))
+    st.write(""); st.write(""); st.write("")   # a little more room before the first section
     _period()
     pending = _fund_tabs()
     st.write("")
@@ -1204,7 +1210,8 @@ def main():
         st.error(st.session_state["_run_error"])
     _results()
     st.divider()
-    st.caption(_T("edinet_attribution"))
+    # what the app is for, at the bottom with the data credit (no blue box at the top)
+    st.caption(_T("app_notice") + "  \n" + _T("edinet_attribution"))
     pending = [(cv, f) for cv, f in pending if int(cv.get("seq", -1)) != f.get("_sym_last_seq")]
     if st.session_state.pop("_hold_search", False) and pending:
         st.session_state["_resume_tick"] = 0
