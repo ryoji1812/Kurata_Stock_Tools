@@ -513,10 +513,13 @@ def run_analysis(
 
     # ── Step 8: Risk metrics + comparison table ───────────────────────────
     _progress(L.get("step_risk", "Computing risk metrics..."))
-    _primary_bench = bench_tickers[0] if bench_tickers else None
 
     # Use the first fund's index as the reference for alignment
     _ref_idx = fund_results[0].portfolio_returns.index if fund_results else pd.Index([])
+    # An index with no returns in the period is left out (Yahoo may return a single day only)
+    bench_tickers = [s for s in bench_tickers
+                     if not bench_returns[s].reindex(_ref_idx).dropna().empty]
+    _primary_bench = bench_tickers[0] if bench_tickers else None
 
     comp_rows: list[list] = []
     for fr in fund_results:
