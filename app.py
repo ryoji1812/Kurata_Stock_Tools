@@ -552,6 +552,8 @@ def _fund_tabs():
         .kst-named > [data-testid="stMarkdownContainer"] { display: none; }
         .kst-name {
             display: inline-block;
+            min-width: 2em;   /* a 1-letter name: keep the tab wide enough to click beside the "×" */
+            text-align: center;
             max-width: min(12em, 40vw);
             overflow: hidden;
             text-overflow: ellipsis;
