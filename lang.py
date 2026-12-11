@@ -78,8 +78,8 @@ _L: dict[str, dict[str, str]] = {
         # ── Results sections ───────────────────────────────────────────────
         "section_weights":    "最適投資比率",
         "desc_weights": (
-            "シャープレシオが最大になるよう各銘柄への配分比率を最適化した結果です。"
-            "比率が高い銘柄ほど、この期間でリスクあたりのリターンが高かったことを示します。"
+            "ファンド全体のシャープレシオが最大になるように、各銘柄への配分比率を最適化した結果です。"
+            "比率は、銘柄1つ1つの成績の順位ではなく、ほかの銘柄との値動きの違いも含めた組み合わせで決まります。"
         ),
         "section_weights_mixed": "投資比率",
         "desc_weights_mixed": (
@@ -99,9 +99,8 @@ _L: dict[str, dict[str, str]] = {
         "note_performance": (
             "※この表は、分析期間中にこの投資比率で実際に保有していた場合の成績（実績値）です。"
             "レポートなどで成績を示すときは、この表の値を使ってください。"
-            "効率的フロンティアの図の位置やExcelの「期待年率リターン」などは、投資比率を決めるための計算用の値です。"
-            "安定した計算と正しい形の図にするため、リスクには値動きのぶれを抑える補正をかけており、"
-            "この表の値とは少し異なりますが、問題はありません。"
+            "効率的フロンティアの図とExcelのリスク・シャープレシオは、偶然による極端な値を和らげる補正をして計算しているため、"
+            "この表の値と少し異なります。"
         ),
         "err_no_price_data": "株価データのある銘柄がないため、分析できませんでした。上場廃止などの可能性があります。投資比率や分析期間も確認してください。問題がなければ、時間をおいて試してください。",
         "asset_label":       "{code}（{name}）",
@@ -109,6 +108,8 @@ _L: dict[str, dict[str, str]] = {
         "note_missing":      "⚠️ {fund}：次の銘柄は株価データがないため、計算から除きました。上場廃止などの可能性があります。",
         "note_reweighted":   "なお、指定した比率は、残りの銘柄で合計100%になるように配分し直しています。",
         "note_dropped_fund": "⚠️ {fund}：株価データのある銘柄がないため、結果に含めていません。上場廃止などの可能性があります。",
+        "note_opt_rfr_zero": "⚠️ {fund}：無リスク金利（{rfr}%）が、すべての銘柄の期待年率リターン以上のため、シャープレシオが最大になる比率を求められません。無リスク金利を0%として計算した比率を表示しています。",
+        "note_opt_min_vol":  "⚠️ {fund}：シャープレシオが最大になる比率を計算できなかったため、代わりにリスクが最も小さくなる比率を表示しています。すべての銘柄の期待年率リターンがマイナスのときなどに起こります。",
         "note_jumps":        "次の株価は、その月の前後でつながっていない可能性があります（上場廃止や会社の再編など）。",
         "note_more":         "ほか{n}件",
         "note_bench_none":   "{name}は、この期間のデータを取得できないため、比較に含めていません。",
@@ -237,6 +238,8 @@ _L: dict[str, dict[str, str]] = {
         "excel_opt_type":    "最適化タイプ",
         "excel_opt_tangent": "接点",
         "excel_opt_fixed":   "比率指定（最適化なし）",
+        "excel_opt_min_vol": "最小リスク（シャープレシオ最大を計算できなかったため）",
+        "excel_opt_tangent_rfr0": "接点（無リスク金利0%で計算）",
         "excel_exp_return":  "期待年率リターン",
         "excel_ann_risk":    "年率リスク (標準偏差)",
         "excel_sharpe":      "シャープレシオ",
@@ -313,8 +316,8 @@ _L: dict[str, dict[str, str]] = {
         "analysis_error": "An error occurred during analysis",
         "section_weights":    "Optimal Portfolio Weights",
         "desc_weights": (
-            "Weights optimized to maximize the Sharpe ratio. "
-            "A higher weight means the asset delivered more return per unit of risk during this period."
+            "Weights optimized to maximize the Sharpe ratio of the whole portfolio. "
+            "They depend on how the assets move relative to each other, not on each asset's own ranking."
         ),
         "section_weights_mixed": "Portfolio Weights",
         "desc_weights_mixed": (
@@ -334,10 +337,8 @@ _L: dict[str, dict[str, str]] = {
         "note_performance": (
             "* This table shows how the portfolio actually performed over the analysis period with these weights. "
             "Use these values when reporting performance. "
-            "The positions on the efficient frontier chart and the Excel \"Expected Annual Return\" etc. are "
-            "values calculated to decide the weights. To keep the calculation stable and the chart correctly shaped, "
-            "the risk is adjusted to dampen noise in price movements, so it differs slightly from this table — "
-            "this is expected."
+            "The risk and Sharpe ratio on the efficient frontier chart and in Excel are calculated with an "
+            "adjustment that dampens extreme values arising by chance, so they differ slightly from this table."
         ),
         "err_no_price_data": "The analysis could not run because none of the stocks has price data. They may have been delisted. Please also check the weights and the analysis period. If nothing is wrong, try again later.",
         "asset_label":       "{code} ({name})",
@@ -345,6 +346,8 @@ _L: dict[str, dict[str, str]] = {
         "note_missing":      "⚠️ {fund}: the following stocks were left out of the calculation because they have no price data. They may have been delisted.",
         "note_reweighted":   " The specified weights were rescaled so that the remaining stocks add up to 100%.",
         "note_dropped_fund": "⚠️ {fund}: not in the results, because none of its stocks has price data. They may have been delisted.",
+        "note_opt_rfr_zero": "⚠️ {fund}: the risk-free rate ({rfr}%) is not below the expected annual return of any asset, so the maximum-Sharpe weights cannot be found. The weights shown were computed with a 0% risk-free rate.",
+        "note_opt_min_vol":  "⚠️ {fund}: the maximum-Sharpe weights could not be computed, so the minimum-risk weights are shown instead. This happens, for example, when every asset has a negative expected annual return.",
         "note_jumps":        "These prices may not be continuous around that month (for example, because of a delisting or a reorganization).",
         "note_more":         "{n} more",
         "note_bench_none":   "{name} is not included in the comparison because its data is not available for this period.",
@@ -469,6 +472,8 @@ _L: dict[str, dict[str, str]] = {
         "excel_opt_type":    "Optimization Type",
         "excel_opt_tangent": "Tangent",
         "excel_opt_fixed":   "Specified weights (no optimization)",
+        "excel_opt_min_vol": "Minimum risk (max Sharpe could not be computed)",
+        "excel_opt_tangent_rfr0": "Tangent (computed with a 0% risk-free rate)",
         "excel_exp_return":  "Expected Annual Return",
         "excel_ann_risk":    "Annual Risk (Std Dev)",
         "excel_sharpe":      "Sharpe Ratio",

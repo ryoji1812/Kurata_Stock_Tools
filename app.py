@@ -1005,6 +1005,11 @@ def _result_notes(res):
             st.warning(msg + "\n\n" + "\n".join(f"- {_asset_label(res, s)}" for s in fr.missing_symbols))
     for name in getattr(res, "dropped_funds", []):
         st.warning(_T("note_dropped_fund").format(fund=name))
+    for fr in res.funds:
+        kind = getattr(fr, "opt_kind", "tangent")
+        if kind != "tangent" and not getattr(fr, "fixed_weights", False):
+            st.warning(_T(f"note_opt_{kind}").format(fund=fr.fund_name,
+                                                     rfr=f"{res.risk_free_rate * 100:g}"))
     jumps = _price_jumps(res)
     if jumps:
         st.info(_T("note_jumps") + "\n\n" + "\n".join(f"- {j}" for j in jumps))

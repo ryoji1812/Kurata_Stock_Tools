@@ -59,6 +59,9 @@ class FundResult:
     # Entered symbols without price data (left out of the calculation)
     missing_symbols:    list[str] = field(default_factory=list)
     reweighted:         bool = False           # specified weights rescaled to 100% because of them
+    # How the weights were found: "tangent" (max Sharpe), "rfr_zero" (max Sharpe with a 0%
+    # risk-free rate, as no asset returns more than the set rate) or "min_vol" (max Sharpe failed)
+    opt_kind:           str = "tangent"
 
 
 @dataclass
@@ -448,12 +451,14 @@ def run_analysis(
                 ef_.add_constraint(lambda w: w >= _emw)
             return ef_
 
+        opt_kind = "tangent" if opt_rfr == risk_free_rate else "rfr_zero"
         ef = _build_ef()
         try:
             ef.max_sharpe(risk_free_rate=opt_rfr)
         except Exception:
             ef = _build_ef()
             ef.min_volatility()
+            opt_kind = "min_vol"
 
         weights      = ef.clean_weights()
         exp_ret, vol, sharpe_val = ef.portfolio_performance(risk_free_rate=risk_free_rate)
@@ -506,6 +511,7 @@ def run_analysis(
             opt_sharpe         = float(opt_perf[2]) if opt_perf else None,
             missing_symbols    = missing,
             reweighted         = bool(fixed) and any(fixed.get(t, 0.0) > 0 for t in missing),
+            opt_kind           = opt_kind,
         ))
 
     if not fund_results:
