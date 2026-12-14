@@ -396,7 +396,8 @@ def _confirm_delete_fund(fid: str) -> None:
     _dialog()
 
 
-def _top_bar():
+def _header():
+    """Title + language: drawn on every page, above the page tabs."""
     c1, c2 = st.columns([6, 1])
     c1.markdown("## 📈 Kurata Stock Tools")
     with c2:
@@ -1201,7 +1202,7 @@ def _resume_search():
 
 
 def main():
-    _init(); _top_bar()
+    _init()   # title and language are drawn by _header() on every page
     st.caption(_T("app_description"))
     st.write(""); st.write(""); st.write("")   # a little more room before the first section
     _period()
@@ -1224,5 +1225,366 @@ def main():
     elif any([handle_fund(cv, f) == "new_results" for cv, f in pending]):
         st.rerun()
 
-if __name__ == "__main__":
+# ── Pages ─────────────────────────────────────
+APP_VERSION = "v3.28"
+# at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
+COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
+             "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
+
+# Widgets on the analysis page. Streamlit deletes their values as soon as another
+# page is opened, so a copy is kept under "_kept" and written back on return.
+_KEEP_PREFIX = ("lang_sel", "sd_cal", "ed_cal", "rfr", "mw", "ctry", "mdd", "mon",
+                "fund_name_", "weight_fixed_", "_cp_fund_", "_sel_fund_style_",
+                "_cp_bench_", "_sel_bench_style_", "ef_show_assets")
+
+
+def _save_widget_state():
+    st.session_state["_kept"] = {k: st.session_state[k] for k in st.session_state.keys()
+                                 if isinstance(k, str) and k.startswith(_KEEP_PREFIX)}
+
+
+def _restore_widget_state() -> bool:
+    """Write back the values deleted while another page was open. Returns True when
+    something was restored: the caller reruns once, so the widgets are drawn from
+    plain values (no "set via Session State API" warning)."""
+    restored = False
+    fids = {f["id"] for f in (st.session_state.get("funds") or [])}
+    for k, v in st.session_state.get("_kept", {}).items():
+        fid = k.rsplit("_", 1)[-1]
+        if k.startswith(("fund_name_", "weight_fixed_", "_cp_fund_", "_sel_fund_style_")) and fid not in fids:
+            continue   # a deleted fund
+        if k not in st.session_state:
+            st.session_state[k] = v
+            restored = True
+    return restored
+
+
+def _analysis_page():
+    if _restore_widget_state():
+        st.rerun()
+    _save_widget_state()
     main()
+    _save_widget_state()   # after deletions etc. in this run
+    st.caption(f"{APP_VERSION}　{COPYRIGHT}")
+
+
+def _page_title(text):
+    """Page name of the other pages, as large as 分析期間・設定 on the analysis page
+    and with the same space above it as that heading has below the description."""
+    st.space(_TITLE_GAP)
+    st.markdown(f"### {text}")
+
+
+_TITLE_GAP = 32   # px: as far as the analysis page has from its description to 分析期間・設定
+
+
+_GUIDE_DIR = Path(__file__).parent / "guide"
+_GUIDE_WIDTH = 1066   # px: the text width with the sidebar open on a 1536px-wide laptop
+                      # screen; also used by the changelog page
+# Easier reading, like a blog: more space between lines and paragraphs, more
+# space above a heading than below it, and one colour for the headings.
+# Colours with light-dark(): the portfolio blue of the analysis charts on the
+# light theme, a lighter blue on the dark theme (the chart blue is too dark
+# there). The figures have a white background, so on the dark theme a 20% dark
+# layer lies over them to glare less (the caption under them is kept clear).
+# Pure CSS, so it follows a theme change at once.
+_GUIDE_CSS = """<style>
+.st-key-guide [data-testid="stMarkdownContainer"] p,
+.st-key-guide [data-testid="stMarkdownContainer"] li { line-height: 1.85; }
+.st-key-guide [data-testid="stMarkdown"] { margin-bottom: 0.75rem; }
+.st-key-guide h3[id^="guide-"] { margin-top: 3rem; padding-bottom: 0.4rem; margin-bottom: 1rem;
+                   border-bottom: 2px solid light-dark(#2563EB, #60A5FA); }
+.st-key-guide h3#guide-0 { margin-top: 0; }   /* the first chapter: right under the description */
+.st-key-guide h4 { margin-top: 1.75rem; color: light-dark(#2563EB, #60A5FA); }
+.st-key-guide [data-testid="stImageContainer"] { position: relative; }
+.st-key-guide [data-testid="stImageContainer"]::after { content: ""; position: absolute; inset: 0;
+    pointer-events: none; background: light-dark(transparent, rgb(0 0 0 / 20%)); }
+.st-key-guide [data-testid="stImageCaption"] { position: relative; z-index: 1;
+    background: light-dark(transparent, #0E1117); }
+/* tables: Streamlit keeps a cell's text within 400px; here it may use the whole cell */
+.st-key-guide [data-testid="stTable"] td [data-testid="stMarkdownContainer"] { max-width: none; }
+/* a note with a figure: the colours of st.info, also over the figure's white background */
+.st-key-guide_note { padding: 1rem; border-radius: 0.5rem;
+    background: light-dark(rgb(28 131 255 / 10%), rgb(61 157 243 / 20%)); }
+.st-key-guide_note p { color: light-dark(rgb(0 84 163), rgb(61 157 243)); }
+.st-key-guide_note [data-testid="stImageContainer"]::after {
+    border-radius: 0.5rem; background: light-dark(rgb(28 131 255 / 10%), rgb(0 0 0 / 20%)); }
+/* contents list in the sidebar: plain text, the chapter being read in the heading blue */
+/* as quiet as the page menu above it: its size and its slightly faded text colour */
+.st-key-guide_toc p, .st-key-guide_toc li { font-size: 14px; }
+.st-key-guide_toc a { color: light-dark(rgb(49 51 63 / 80%), rgb(245 246 247 / 80%)) !important;
+                      text-decoration: none !important; }
+.st-key-guide_toc a.kst-here { color: light-dark(#2563EB, #60A5FA) !important; font-weight: 700; }
+</style>"""
+
+# Marks the chapter being read in the sidebar contents list (class kst-here):
+# the last chapter heading above the upper part of the window. Installed once
+# in the app's own window (with P.Function, like _TAB_CLOSE_INSTALL, so it keeps
+# working after this page's iframe is gone); runs on every scroll and does
+# nothing on the other pages.
+_TOC_INSTALL = """
+const D = document;
+window.__kstToc = function () {
+  const links = D.querySelectorAll('.st-key-guide_toc a');
+  const heads = [...D.querySelectorAll('[id^="guide-"]')];
+  if (!links.length || !heads.length) return;
+  const main = D.querySelector('[data-testid="stMain"]');
+  let here = heads[0].id;
+  for (const h of heads) if (h.getBoundingClientRect().top <= 150) here = h.id;
+  if (main && main.scrollTop + main.clientHeight >= main.scrollHeight - 4)
+    here = heads[heads.length - 1].id;            // at the very end: the last chapter
+  links.forEach(a => a.classList.toggle('kst-here', a.getAttribute('href') === '#' + here));
+};
+D.addEventListener('scroll', () => window.__kstToc(), { capture: true, passive: true });
+"""
+_TOC_JS = f"""<script>
+(function () {{
+  const P = window.parent;
+  if (!P.__kstToc) P.Function({json.dumps(_TOC_INSTALL)})();
+  [300, 1000, 2500].forEach(t => P.setTimeout(() => P.__kstToc(), t));
+}})();
+</script>"""
+
+
+def _guide_page():
+    """The explainer as a page. guide/content.py is the explainer's own source
+    (written with the helpers below for the Word file), so both say the same.
+    Laid out like a blog: a contents list linking to each chapter, and a narrow
+    figure set beside the text that explains it."""
+    img = _GUIDE_DIR / "img"
+    src = (_GUIDE_DIR / "content.py").read_text(encoding="utf-8")
+    names = {"FIG": img, "SHOT": img, "basic": img / "basic.png", "search": img / "search.png",
+             "hidden": img / "hidden.png", "NOTE": ("F9FAFB", "D1D5DB", None),
+             "WARN": ("FEF2F2", "FCA5A5", None), "GRAYT": None, "DARK": None}
+
+    # 1st pass: only collect the chapter headings, for the contents list
+    toc = []
+    def _h(lvl, text):
+        if lvl == 1:
+            toc.append(text)
+    _skip = lambda *a, **k: None
+    exec(src, {**names, "H": _h, "P": _skip, "B": _skip, "BOX": _skip, "TABLE": _skip, "IMGP": _skip})
+
+    # contents list in the sidebar, under the page menu: always at hand while scrolling
+    with st.sidebar.container(key="guide_toc"):
+        st.markdown("**目次**  \n" + "\n".join(f"- [{ch}](#guide-{i})" for i, ch in enumerate(toc)))
+        components.html(_TOC_JS, height=0)   # in the sidebar: no extra space above the page name
+
+    st.markdown(_GUIDE_CSS, unsafe_allow_html=True)
+    # a column of at most _GUIDE_WIDTH in the middle (narrower windows: the window's
+    # width); key: the CSS above touches only this page
+    with st.container(horizontal_alignment="center"), st.container(width=_GUIDE_WIDTH, key="guide"):
+        _page_title("理論と使い方")
+        st.caption("ポートフォリオ理論の考え方と、このツールの使い方を説明します。  \n"
+                   "このページの解説は、万全を期していますが、作成者の理解をもとにまとめたもので、正確さを保証するものではありません。")
+
+        # 2nd pass: the page. Text after a narrow figure goes in the column beside it.
+        side = [None]
+        def _out():
+            return side[0] if side[0] is not None else st.container()
+
+        chapter = [0]
+        def H(lvl, text):
+            side[0] = None
+            if lvl == 1:
+                st.write("")
+                st.subheader(text, anchor=f"guide-{chapter[0]}")
+                chapter[0] += 1
+            else:
+                st.markdown("#" * (lvl + 2) + " " + text)   # 2 → ####, 3 → #####
+
+        def P(text, size=None, color=None, align=None, after=None):
+            with _out():
+                (st.caption if size and size < 10 else st.markdown)(text)   # small grey notes
+
+        def B(*items, style="List Bullet"):
+            num = style == "Num"
+            with _out():
+                st.markdown("\n".join(f"{i}. {t}" if num else f"- {t}" for i, t in enumerate(items, 1)))
+
+        def BOX(title, lines, fill="EFF6FF", edge=None, title_color=None, img=None):
+            side[0] = None
+            if img:                         # a note with a figure: like st.info (_GUIDE_CSS)
+                with st.container(key="guide_note"):
+                    st.markdown(f"**{title}**")
+                    with st.container(horizontal_alignment="center"), st.container(width=550):
+                        st.image(str(img), width="stretch")   # 125 mm in the document
+                    st.markdown("\n\n".join(lines))
+                return
+            body = "\n\n".join(([f"**{title}**"] if title else []) + list(lines))
+            if fill == "FEF2F2":            # red box in the document: a caution
+                st.error(body)
+            elif fill == "FFFBEB":          # yellow box: a formula
+                st.warning(body)
+            elif fill == "F9FAFB":          # grey box: an example to copy
+                with st.container(border=True):
+                    st.markdown(body)
+            else:
+                st.info(body)
+
+        def TABLE(rows, widths=None, header=True, size=None):
+            side[0] = None
+            head, *rest = rows
+            # the standard table part, without the row numbers. Very short cells
+            # (第1章, リターン, …) are kept on one line: a word joiner (U+2060) between
+            # their characters, as Japanese text may otherwise break between any two.
+            # Only very short ones, so that on a phone the other columns keep room.
+            # A cell given as a list of [label, count] rows: one line for each row.
+            def keep(t):
+                if isinstance(t, list):
+                    return "  \n".join(f"{a}：{b}" for a, b in t)
+                return "\u2060".join(t) if len(t) <= 4 else t
+            st.table(pd.DataFrame([[keep(c) for c in r] for r in rest], columns=[keep(h) for h in head])
+                     .style.hide(axis="index"))
+
+        def IMGP(path, width_mm=160, caption=None):
+            if width_mm <= 110:             # a chart: figure on the left, its text on the right
+                left, right = st.columns(2, gap="large", vertical_alignment="center")
+                left.image(str(path), caption=caption, width="stretch")
+                side[0] = right
+            else:                           # a wide figure: its own size, in the middle
+                side[0] = None              # (a box of that width: narrower on a phone)
+                with st.container(horizontal_alignment="center"), st.container(width=round(width_mm * 4.4)):
+                    st.image(str(path), caption=caption, width="stretch")
+
+        exec(src, {**names, "H": H, "P": P, "B": B, "BOX": BOX, "TABLE": TABLE, "IMGP": IMGP})
+        side[0] = None
+        st.divider()
+        st.caption(COPYRIGHT)
+
+
+# Version = v3.<GitHub PR number>; newest first. Written for the app's users.
+# Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
+# the others have none on purpose.
+_CHANGELOG = [
+    ("v3.28", ["「理論と使い方」のページを追加（ポートフォリオ理論の解説と、レポートの書き方）",
+                             "「更新履歴」のページを追加し、左のメニューでページを切り替えられるようにした",
+                             "ダウンロードしたoutput.jsonが、ほかのツールで読み込めないことがある不具合を修正"]),
+    ("v3.27", ["無リスク金利が高すぎるときなど、シャープレシオが最大の比率を求められなかったときに注意を表示",
+                             "最適投資比率の説明文と、パフォーマンス比較の注記を修正"]),
+    ("v3.26", ["画面上部の青い注意書きをやめ、アプリの説明を画面の下にまとめた",
+                             "ファンド管理の中身を囲んでいた枠線をなくし、見た目を整理",
+                             "銘柄の入力中にライト・ダークを切り替えると、銘柄表の色が変わらない不具合を修正"]),
+    ("v3.25", ["国を中国（CN）にすると分析が止まる不具合を修正",
+                             "1文字のファンド名のタブを押すと、削除の確認が出る不具合を修正"]),
+    ("v3.24", ["最適投資比率などの結果で、日本株の銘柄名を日本語で表示"]),
+    ("v3.23", ["結果に福岡・札幌の取引所の記号を表示",
+                             "投資比率の表の見出しの順番を修正"]),
+    ("v3.22", ["福岡・札幌だけに上場している会社も分析できるようにした"]),
+    ("v3.21", ["効率的フロンティアの図で、銘柄の点の表示・非表示を切り替えられるようにした"]),
+    ("v3.20", ["ファンドのタブに、入力したファンド名を表示"]),
+    ("v3.19", ["ファンドの初期の色を、日経平均・TOPIX と重ならない色に変更"]),
+    ("v3.18", ["分析期間の全体を使って計算するようにした",
+                             "データについての注意を結果に表示"]),
+    ("v3.17", ["検索中・分析中にほかの操作をしても、処理が止まらないようにした",
+                             "ファンド名の不具合を修正"]),
+    ("v3.16", ["正式版を公開",
+                             "ファンドごとに投資比率を指定して分析できるようにした",
+                             "図の推定値を表の値とそろえた"]),
+    ("v3.15", ["英語表示で「最低投資比率」の名前が出ていなかった不具合を修正"]),
+    ("v3.14", ["スマホの画面に銘柄表が収まるようにした"]),
+    ("v3.13", ["最低投資比率を設定したときは、効率的フロンティアの図を表示しないようにした"]),
+    ("v3.12", ["TOPIX のデータと、累積リターンの棒グラフのラベルを修正"]),
+    ("v3.11", ["リスクの推定に分析期間の一部しか使えないとき、その注意を表示"]),
+    ("v3.10", ["分析期間の初期値を3年から5年に変更"]),
+    ("v3.9", ["「分析期間・設定」の見出しにアイコンを追加"]),
+    ("v3.8", ["ローリング・シャープレシオとドローダウンの図を削除"]),
+    ("v3.7", ["ファンドを削除すると別のファンドが消える不具合を修正",
+                            "ファンドのタブに削除ボタン（×）を追加"]),
+    ("v3.6", ["日本株を会社名で検索できるようにした"]),
+    ("v3.4", ["ファンドのタブを追加しやすくした"]),
+    ("v3.3", ["分析期間・設定をファンドのタブの上に移動"]),
+    ("v3.2", ["複数のファンドをタブで切り替えて比較できるようにした"]),
+    ("v3.1", ["日経平均・TOPIX と比較できるようにした",
+              "グラフの色を変え、色を選ぶ部分を修正"]),
+    ("v3.0", ["MaysakJet 版をもとに、倉田ゼミ向けの Kurata Stock Tools として開発を始めた"]),
+    ("MaysakJet 版（Web アプリ β 版）",
+             ["v2.2 をもとに、友人が Streamlit の Web アプリとして作り直した",
+              "Google Colab や Google Sheets を使わず、ブラウザだけで使えるようになった",
+              "MaysakJet 版は現在も友人が別に開発している（番号は付けていない）"]),
+    ("v2.2", ["新しく上場した銘柄があると計算できない不具合を修正",
+              "シャープレシオの列を追加",
+              "グラフの題名に分析期間を表示",
+              "ファンド名を自由に付けられるようにした",
+              "投資比率に上限・下限を付けるチェックボックスを追加（下限は均等配分の10分の1、上限は15%）"]),
+    ("v2.1", ["友人2人の協力で、大越の手元の Google Colab と Google Sheets を複製して、誰でも自分用のものを自動で作れるようにした",
+              "リンクを開いて Colab の実行ボタンを押し、権限の許可を押していくだけで準備が終わる",
+              "取扱説明書とあわせて、2025/12/24 にゼミで発表した"]),
+    ("v2.0", ["友人2人の協力で、設計を見直して作り直した"]),
+    ("v1.0", ["大越が作った最初の版。Google Colab と Google Sheets で動く"]),
+]
+
+
+_CHANGELOG_DATES = {
+    "v3.28": "2026/12/14",
+    "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
+    "v3.23": "2026/12/09", "v3.22": "2026/12/09", "v3.21": "2026/12/09",
+    "v3.20": "2026/12/08", "v3.19": "2026/12/01", "v3.18": "2026/12/01",
+    "v3.17": "2026/11/30", "v3.16": "2026/11/27",
+    "v3.0": "2026/05/14",
+    "v2.2": "2026/01/02", "v2.1": "2025/12/21", "v2.0": "2025/12/21",
+}
+
+# shown in a box under the MaysakJet entry: links, and a word to the seminar about the friends
+_MAYSAK_BOX = [
+    "MaysakJet 版: [maysak-mayjet-stocksharpekit.streamlit.app](https://maysak-mayjet-stocksharpekit.streamlit.app/)",
+    "公開時の投稿（X）: [x.com/maysakjet](https://x.com/maysakjet/status/2054859872894923259)",
+    "MaysakJet 版は、友人が作ってくれたものです。"
+    "投稿にいいね・リポストをしてもらえるとありがたいです！！",
+]
+
+
+def _changelog_page():
+    # the same column as 理論と使い方: at most _GUIDE_WIDTH, in the middle
+    with st.container(horizontal_alignment="center"), st.container(width=_GUIDE_WIDTH):
+        _page_title("更新履歴")
+        st.caption("v1.0〜v2.2 は Google Colab と Google Sheets で動く版です。"
+                   "その後、友人が Web アプリとして作り直した MaysakJet 版をもとに、"
+                   "v3.0 から Kurata Stock Tools として開発しています。"
+                   "v3 の番号の後ろの数字は、GitHub での変更の番号です。"
+                   "使い方が大きく変わる更新や、新しいツールを加える更新のときは、v4.0 のように前の数字を上げます。")
+        for ver, items in _CHANGELOG:
+            date_s = _CHANGELOG_DATES.get(ver)
+            st.markdown(f"**{ver}**（{date_s}）" if date_s else f"**{ver}**")
+            st.markdown("\n".join(f"- {it}" for it in items))
+            if ver.startswith("MaysakJet"):
+                st.info("  \n".join(_MAYSAK_BOX))   # a coloured box (standard part, no CSS)
+        st.divider()
+        st.caption(COPYRIGHT)
+
+
+_NAV_CSS = """
+<style>
+/* style-only markdown blocks take no space */
+[data-testid="stElementContainer"]:has([data-testid="stMarkdown"] style) {
+    display: none !important;
+}
+/* Sidebar page menu: the open page in the same red as the run button */
+[data-testid="stSidebarNavLink"][aria-current="page"] { background-color: #FF4B4B; }
+[data-testid="stSidebarNavLink"][aria-current="page"] span { color: #FFFFFF; }
+/* The sidebar keeps its width: no drag handle, and a width the browser
+   remembers from earlier is not used either */
+[data-testid="stSidebar"] div:has(> [data-testid="stSidebarResizeHandle"]) { display: none; }
+[data-testid="stSidebar"][data-collapsed="false"] { width: 300px !important; }
+/* The sidebar's close button («) always shown, not only on hover */
+[data-testid="stSidebarCollapseButton"] { visibility: visible !important; }
+</style>
+"""
+
+
+if __name__ == "__main__":
+    # page menu in the sidebar (colours: .streamlit/config.toml);
+    # only the open page runs its code
+    _pg = st.navigation([st.Page(_analysis_page, title="分析", url_path="analysis", default=True),
+                         st.Page(_guide_page, title="理論と使い方", url_path="guide"),
+                         st.Page(_changelog_page, title="更新履歴", url_path="changelog")],
+                        position="sidebar")
+    _init()
+    # The reading pages: the title in their column, so its edges line up with the text.
+    # The analysis page uses the same containers at full width: with a different
+    # nesting, the old language box stays on screen until the new page is complete.
+    _w = _GUIDE_WIDTH if _pg.url_path in ("guide", "changelog") else "stretch"
+    with st.container(horizontal_alignment="center"), st.container(width=_w):
+        _header()
+    st.markdown(_NAV_CSS, unsafe_allow_html=True)
+    _pg.run()
