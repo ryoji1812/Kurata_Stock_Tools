@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import re
 import zipfile
 
@@ -169,7 +170,20 @@ def build_output_json(result: AnalysisResult, L: dict) -> bytes:
             "data":   result.comparison_df.values.tolist(),
         },
     }
-    return json.dumps(payload, ensure_ascii=False, indent=4).encode("utf-8")
+    return json.dumps(_no_nan(payload), ensure_ascii=False, indent=4,
+                      allow_nan=False).encode("utf-8")
+
+
+def _no_nan(x):
+    """NaN / inf → None (null): standard JSON has no NaN, and other readers
+    (JavaScript, AI tools) reject it."""
+    if isinstance(x, dict):
+        return {k: _no_nan(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_no_nan(v) for v in x]
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    return x
 
 
 def build_zip(

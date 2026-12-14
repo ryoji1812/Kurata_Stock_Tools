@@ -1,0 +1,10 @@
+# Sidebar page menu: a thin line on its right edge instead of a grey panel
+[theme]
+showSidebarBorder = true
+
+[theme.light.sidebar]
+backgroundColor = "#F7F8FA"
+
+[theme.dark.sidebar]
+backgroundColor = "#1A1D23"
+textColor = "#F5F6F7"
