@@ -13,7 +13,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from lang import get_text, _L
-from symbol_input_component import render_symbol_table, handle_fund
+from symbol_input_component import render_symbol_table, handle_fund, take_rows
 from analysis import run_analysis, NoPriceDataError
 import charts_altair as ca
 import charts_mpl    as cm
@@ -701,6 +701,7 @@ def _fund_tabs():
 
             # searches are slow: run them after the whole page is drawn (see main)
             if (cv or {}).get("action") in ("search", "search_now", "bulk_paste"):
+                take_rows(cv, fund)   # typed rows block the run button during the search
                 pending.append((cv, fund))
                 action = "none"
             else:
@@ -1226,7 +1227,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.28"
+APP_VERSION = "v3.29"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1457,6 +1458,7 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.29", ["見つからない銘柄や、候補を選んでいない銘柄が残っているときは、分析を実行できないようにした"]),
     ("v3.28", ["「理論と使い方」のページを追加（ポートフォリオ理論の解説と、レポートの書き方）",
                              "「更新履歴」のページを追加し、左のメニューでページを切り替えられるようにした",
                              "ダウンロードしたoutput.jsonが、ほかのツールで読み込めないことがある不具合を修正"]),
@@ -1516,7 +1518,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
-    "v3.28": "2026/12/14",
+    "v3.29": "2026/12/16", "v3.28": "2026/12/14",
     "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
     "v3.23": "2026/12/09", "v3.22": "2026/12/09", "v3.21": "2026/12/09",
     "v3.20": "2026/12/08", "v3.19": "2026/12/01", "v3.18": "2026/12/01",
