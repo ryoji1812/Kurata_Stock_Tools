@@ -187,6 +187,17 @@ def handle(cv: dict | None, prefix: str = "") -> str:
     return "none"
 
 
+def take_rows(cv: dict | None, fund: dict) -> None:
+    """Store the rows sent along with a search or paste (the rows as typed so far).
+
+    Searches run only after the page is drawn, so this is called before the run
+    button is drawn: an unconfirmed row with text blocks it even while the search
+    is still running."""
+    rows = (cv or {}).get("rows")
+    if isinstance(rows, list) and int(cv.get("seq", -1)) != fund.get("_sym_last_seq"):
+        fund["ticker_rows"] = _resolve_name_picks(rows)
+
+
 def handle_fund(cv: dict | None, fund: dict) -> str:
     """
     Process component value for a multi-fund entry.
@@ -209,6 +220,7 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         rid   = cv.get("row_id")
         if not query:
             return "none"
+        take_rows(cv, fund)
         results = search_suggestions(query, st.session_state.get("user_country", "JP"))
         fund["_sym_search_results"] = {
             "single":       True,
@@ -644,17 +656,21 @@ function confirmRow(row,s){
     setTimeout(()=>{const el=document.getElementById('i'+next.id);if(el)el.focus();},30);
   }else{render();notifyRows();}
 }
-function notifyRows(){
-  ST.val({action:'rows_update', rows:rows.map(r=>({
+/* Rows as Python sees them. An unconfirmed row that has text (typed, not found,
+   or a pasted name waiting for a pick) keeps that text, so the run button treats
+   it as unconfirmed instead of silently skipping it. */
+function rowsOut(){
+  return rows.map(r=>({
     id:r.id,
-    /* a pasted name still waiting for a pick keeps its text, so the
-       run button treats it as unconfirmed instead of silently skipping it */
-    symbol:(!r.confirmed&&r.pick)?r.inp:r.symbol,
+    symbol:(!r.confirmed&&(r.inp||'').trim())?r.inp.trim():r.symbol,
     name:r.name,name_ja:r.name_ja||'',exchange:r.exchange,
     country:r.country,confirmed:r.confirmed,
     notFound:r.notFound,duplicate:r.duplicate,src:r.src||'',
     weight:r.weight||'',
-  }))});
+  }));
+}
+function notifyRows(){
+  ST.val({action:'rows_update', rows:rowsOut()});
 }
 
 /* ── Weights (weight mode) ───────────────────────────── */
@@ -703,7 +719,8 @@ function onReturn(row){
   row.searching=true; render();
   seq++;
   /* code → search & auto-confirm top; company name → only show candidates */
-  ST.val({action:JA.test(q)?'search':'search_now', query:q, row_id:row.id, seq});
+  ST.val({action:JA.test(q)?'search':'search_now', query:q, row_id:row.id, seq,
+          rows:rowsOut()});
 }
 
 /* ── Paste event ────────────────────────────────────── */
@@ -733,21 +750,28 @@ function onPaste(row, e){
   ST.val({action:'bulk_paste',
           tickers: tks,
           row_ids: newRows.map(r=>r.id),
-          seq});
+          seq, rows:rowsOut()});
 }
 
 /* ── Input handler ──────────────────────────────────── */
 function onInp(row, val){
+  const hadBadge=row.notFound||row.duplicate;
   row.inp=val; row.notFound=false; row.duplicate=false;
   /* IME conversion in progress → wait for compositionend (a rerun mid-
      conversion would wipe the text being converted) */
   if(row.composing) return;
-  if(!val.trim()){row.sug=[];row.searching=false;_clearSugFor(row);return;}
+  if(!val.trim()){row.sug=[];row.searching=false;_clearSugFor(row);
+    clearTimeout(tmr['s'+row.id]);
+    if(hadBadge){ render();   /* drop the "not found" badge, keep the cursor */
+      setTimeout(()=>{const el=document.getElementById('i'+row.id);if(el)el.focus();},0); }
+    if(!row.confirmed) notifyRows();
+    return;}
   row.searching=true;
   _showSpinner(row); /* surgical: only spinner, no full re-render */
   deb('s'+row.id, ()=>{
     seq++;
-    ST.val({action:'search', query:val.trim().toUpperCase(), row_id:row.id, seq});
+    ST.val({action:'search', query:val.trim().toUpperCase(), row_id:row.id, seq,
+            rows:rowsOut()});
   }, 300);
 }
 
@@ -971,6 +995,8 @@ function onRender(a, theme){
           _needsRender=false;
           confirmRow(row, row.sug[0]); return;
         }
+        /* Return on a code that matches nothing → "not found" (full render for the badge) */
+        if(sr.auto_confirm && !row.sug.length){ row.notFound=true; safeRender(); return; }
         /* Surgical update: only update suggestion dropdown, no full re-render */
         _needsRender=false;
         _renderSuggestionsFor(row);
@@ -1005,7 +1031,7 @@ function onRender(a, theme){
           row.notFound=true;row.inp=row.inp||'';
         }
       }
-      if(changed) notifyRows();
+      notifyRows();   /* also when nothing was confirmed: not-found rows must block the run */
       /* open the first pasted name's candidates */
       const firstPick=rows.find(r=>r.pick&&!r.confirmed);
       if(firstPick){
