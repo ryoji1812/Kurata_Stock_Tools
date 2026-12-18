@@ -10,7 +10,6 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-import streamlit.components.v1 as components
 
 from lang import get_text, _L
 from symbol_input_component import render_symbol_table, handle_fund, take_rows
@@ -270,8 +269,14 @@ _DATE_JS = """
 """
 
 
+def _run_js(html: str) -> None:
+    """Run a script in an invisible 1px frame (st.iframe allows no 0 height); no margin
+    or scrollbar, so nothing shows."""
+    st.iframe("<style>html, body { margin: 0; overflow: hidden; }</style>" + html, height=1)
+
+
 def _inject_date_js():
-    components.html(_DATE_JS, height=0)
+    _run_js(_DATE_JS)
 
 
 # ── Fund tab "×" buttons ──────────────────────────────────────────────────────
@@ -342,7 +347,7 @@ _TAB_CLOSE_INSTALL = r"""
 
 
 def _inject_tab_close_js(fund_ids: list[str], names: list[str], closable: bool, hint: str) -> None:
-    components.html(f"""<script>
+    _run_js(f"""<script>
     (function () {{
       const P = window.parent;
       P.Function({json.dumps(_TAB_CLOSE_INSTALL)})();
@@ -353,7 +358,7 @@ def _inject_tab_close_js(fund_ids: list[str], names: list[str], closable: bool, 
       S.hint = {json.dumps(hint)};
       S.apply();
     }})();
-    </script>""", height=0)
+    </script>""")
 
 
 def _delete_fund(fid: str) -> None:
@@ -384,13 +389,13 @@ def _confirm_delete_fund(fid: str) -> None:
         st.write(_T("msg_del_fund_confirm").format(name=fund["name"], n=n_confirmed))
         c_ok, c_cancel = st.columns(2)
         if c_ok.button(_T("btn_del_fund"), type="primary", key="dlg_del_fund_ok",
-                       use_container_width=True):
+                       width="stretch"):
             _close_delete_dialog()
             _delete_fund(fid)
             st.session_state["_hold_search"] = True   # let the tab disappear first
             st.rerun()
         if c_cancel.button(_T("btn_cancel"), key="dlg_del_fund_cancel",
-                           use_container_width=True):
+                           width="stretch"):
             _close_delete_dialog()
             st.rerun()
 
@@ -508,7 +513,7 @@ def _fund_tabs():
                 "＋",
                 key="add_fund",
                 help=_T("btn_add_fund"),
-                use_container_width=True,
+                width="stretch",
             ):
                 funds.append(_new_fund(_next_fund_no(funds)))
                 st.rerun()
@@ -613,6 +618,11 @@ def _fund_tabs():
         [data-baseweb="tab-list"], [role="tablist"] {
             padding-right: 4rem;
         }
+        /* Streamlit's line under the tabs scrolls away with them: draw it on the tab bar instead
+           (same height and colours as Streamlit 1.68.0's own tablist::after rule;
+           update them if a later Streamlit changes its colours) */
+        [role="tablist"]::after { display: none !important; }
+        [role="tablist"] { box-shadow: inset 0 -0.125rem 0 light-dark(rgba(220, 216, 212, 0.45), rgba(74, 71, 66, 0.45)); }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1121,9 +1131,9 @@ def _results():
     if len(res.funds) == 1:
         # Single fund: same layout as before
         c1, c2 = st.columns([1.2, 1])
-        with c1: st.dataframe(res.funds[0].weights_df, use_container_width=True, hide_index=True)
+        with c1: st.dataframe(res.funds[0].weights_df, width="stretch", hide_index=True)
         with c2:
-            try: st.altair_chart(ca.chart_weights(res, L, fund_idx=0), use_container_width=True)
+            try: st.altair_chart(ca.chart_weights(res, L, fund_idx=0), width="stretch")
             except Exception as e: st.warning(str(e))
     else:
         # Multiple funds: tabbed view ((最適化)/(指定) only when the modes differ in use)
@@ -1133,9 +1143,9 @@ def _results():
         for fi, tab in enumerate(fund_tabs):
             with tab:
                 c1, c2 = st.columns([1.2, 1])
-                with c1: st.dataframe(res.funds[fi].weights_df, use_container_width=True, hide_index=True)
+                with c1: st.dataframe(res.funds[fi].weights_df, width="stretch", hide_index=True)
                 with c2:
-                    try: st.altair_chart(ca.chart_weights(res, L, fund_idx=fi), use_container_width=True)
+                    try: st.altair_chart(ca.chart_weights(res, L, fund_idx=fi), width="stretch")
                     except Exception as e: st.warning(str(e))
 
     st.divider(); _sec("section_performance", "desc_performance")
@@ -1143,7 +1153,7 @@ def _results():
     _num = st.column_config.NumberColumn(format="%.3f")
     st.dataframe(
         res.comparison_df,
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         column_config={
             L["col_sharpe"]:     _num,
@@ -1176,7 +1186,7 @@ def _results():
     cc = _get_custom_colors()
 
     st.divider(); _sec("section_cum_bar", "desc_cum_bar")
-    try: st.altair_chart(ca.chart_cum_bar(res, L, custom_colors=cc), use_container_width=True)
+    try: st.altair_chart(ca.chart_cum_bar(res, L, custom_colors=cc), width="stretch")
     except Exception as e: st.warning(str(e))
     _dl("cumulative_return_summary.png")
 
@@ -1188,7 +1198,7 @@ def _results():
         if not _frontier_shown(res, res.funds[fi]):
             st.markdown(hidden_msg); return
         try: st.altair_chart(ca.chart_efficient_frontier(res, L, fund_idx=fi, show_assets=show_assets),
-                             use_container_width=True)
+                             width="stretch")
         except Exception as e: st.warning(str(e))
         if getattr(res.funds[fi], "fixed_weights", False):
             st.caption(_T("desc_frontier_fixed"))
@@ -1239,7 +1249,7 @@ def _results():
                 _frontier(fi, png)
 
     st.divider(); _sec("section_cum_line", "desc_cum_line")
-    try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc), use_container_width=True)
+    try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc), width="stretch")
     except Exception as e: st.warning(str(e))
     _dl("cumulative_return_timeseries.png")
 
@@ -1305,7 +1315,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.30"
+APP_VERSION = "v3.31"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1447,7 +1457,7 @@ def _guide_page():
     # contents list in the sidebar, under the page menu: always at hand while scrolling
     with st.sidebar.container(key="guide_toc"):
         st.markdown("**目次**  \n" + "\n".join(f"- [{ch}](#guide-{i})" for i, ch in enumerate(toc)))
-        components.html(_TOC_JS, height=0)   # in the sidebar: no extra space above the page name
+        _run_js(_TOC_JS)   # in the sidebar: no extra space above the page name
 
     st.markdown(_GUIDE_CSS, unsafe_allow_html=True)
     # a column of at most _GUIDE_WIDTH in the middle (narrower windows: the window's
@@ -1536,6 +1546,8 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.31", ["スマホなど幅の狭い画面で、タブを横に送ると、タブの下の線が途中で切れる不具合を修正",
+               "Streamlit が将来削除すると予告しているプログラムの書き方を、新しい書き方に置き換えた（見た目と動作は変わらない）"]),
     ("v3.30", ["1番目のファンドのデータが短いと、日経225・TOPIX もその短い期間で計算され、2番目以降のファンドと違う期間で比べていた不具合を修正。日経225・TOPIX は設定した分析期間で計算し、それより期間が短いファンドには注意を表示",
                "ファンドを削除してから新しいファンドを作ると、ほかのファンドと同じ色になることがある不具合を修正",
                "分析期間が12か月未満のときと、最小投資比率のために均等配分になったときに、注意を表示",
@@ -1604,7 +1616,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
-    "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",
+    "v3.31": "2026/12/18", "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",
     "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
     "v3.23": "2026/12/09", "v3.22": "2026/12/09", "v3.21": "2026/12/09",
     "v3.20": "2026/12/08", "v3.19": "2026/12/01", "v3.18": "2026/12/01",
