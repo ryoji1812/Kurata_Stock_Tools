@@ -479,11 +479,15 @@ def run_analysis(
 
         # Weights display table
         sym_to_name = dict(zip(cdf["symbol"], cdf.get("name", cdf["symbol"])))
-        w_rows = [
-            [f"{sym} / {sym_to_name.get(sym, sym)}", round(w * 100, 2)]
-            for sym, w in weights.items() if w > 0
-        ]
-        w_rows.append([L["col_total"], round(sum(w for w in weights.values() if w > 0) * 100, 2)])
+        # Round to 0.01% so that the rows add up to the total row (largest remainder)
+        pos   = {sym: w for sym, w in weights.items() if w > 0}
+        total = round(sum(pos.values()) * 100, 2)
+        cents = {sym: int(np.floor(w * 10000 + 1e-9)) for sym, w in pos.items()}
+        short = int(round(total * 100)) - sum(cents.values())
+        for sym in sorted(pos, key=lambda x: pos[x] * 10000 - cents[x], reverse=True)[:max(short, 0)]:
+            cents[sym] += 1
+        w_rows = [[f"{sym} / {sym_to_name.get(sym, sym)}", cents[sym] / 100] for sym in pos]
+        w_rows.append([L["col_total"], total])
         w_df = pd.DataFrame(w_rows, columns=[L["col_ticker_name"], L["col_weight"]])
 
         fund_results.append(FundResult(
@@ -520,11 +524,10 @@ def run_analysis(
     # ── Step 8: Risk metrics + comparison table ───────────────────────────
     _progress(L.get("step_risk", "Computing risk metrics..."))
 
-    # Use the first fund's index as the reference for alignment
-    _ref_idx = fund_results[0].portfolio_returns.index if fund_results else pd.Index([])
+    # Indices use the whole analysis period, whatever the funds' periods are
+    # (a fund with only recently listed stocks gets a notice on the page instead).
     # An index with no returns in the period is left out (Yahoo may return a single day only)
-    bench_tickers = [s for s in bench_tickers
-                     if not bench_returns[s].reindex(_ref_idx).dropna().empty]
+    bench_tickers = [s for s in bench_tickers if not bench_returns[s].dropna().empty]
     _primary_bench = bench_tickers[0] if bench_tickers else None
 
     comp_rows: list[list] = []
@@ -534,7 +537,7 @@ def run_analysis(
                           _sharpe(pr[0], pr[1], risk_free_rate),
                           pr[0], pr[1], pr[2]])
     for sym in bench_tickers:
-        br = _perf_stats(bench_returns[sym].reindex(_ref_idx).dropna())
+        br = _perf_stats(bench_returns[sym].dropna())
         comp_rows.append([benchmark_labels[sym],
                           _sharpe(br[0], br[1], risk_free_rate),
                           br[0], br[1], br[2]])
@@ -546,15 +549,14 @@ def run_analysis(
     )
 
     if _primary_bench:
-        _bench_clipped = bench_returns[_primary_bench].reindex(_ref_idx).dropna()
+        # beta and information ratio: each fund against the index over the fund's own months
+        _bench_main = bench_returns[_primary_bench].dropna()
         for fr in fund_results:
-            pm = _calc_risk_metrics(fr.portfolio_returns, _bench_clipped, L)
+            pm = _calc_risk_metrics(fr.portfolio_returns, _bench_main, L)
             for col, val in pm.items():
                 comparison_df.loc[comparison_df[L["col_portfolio"]] == fr.fund_name, col] = val
         for sym in bench_tickers:
-            bm = _calc_risk_metrics(
-                bench_returns[sym].reindex(_ref_idx).dropna(), _bench_clipped, L
-            )
+            bm = _calc_risk_metrics(bench_returns[sym].dropna(), _bench_main, L)
             for col, val in bm.items():
                 comparison_df.loc[comparison_df[L["col_portfolio"]] == benchmark_labels[sym], col] = val
 

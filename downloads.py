@@ -80,9 +80,12 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
                    else {"min_vol": "excel_opt_min_vol", "rfr_zero": "excel_opt_tangent_rfr0"}
                    .get(getattr(fr, "opt_kind", "tangent"), "excel_opt_tangent"))
         ws_res.append([L["excel_opt_type"],   L[opt_key]])
-        ws_res.append([L["excel_exp_return"], f"{fr.expected_return*100:.2f} %"])
-        ws_res.append([L["excel_ann_risk"],   f"{fr.volatility*100:.2f} %"])
-        ws_res.append([L["excel_sharpe"],     f"{fr.sharpe:.4f}"])
+        ws_res.append([L["excel_exp_return"], round(float(fr.expected_return), 6)])
+        ws_res.cell(row=ws_res.max_row, column=2).number_format = "0.00%"
+        ws_res.append([L["excel_ann_risk"],   round(float(fr.volatility), 6)])
+        ws_res.cell(row=ws_res.max_row, column=2).number_format = "0.00%"
+        ws_res.append([L["excel_sharpe"],     round(float(fr.sharpe), 4)])
+        ws_res.cell(row=ws_res.max_row, column=2).number_format = "0.0000"
         ws_res.append([])
         ws_res.append([L["col_ticker_name"], L["col_weight"]])
         for _, row in fr.weights_df.iterrows():
