@@ -240,7 +240,12 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
         return any(c["country"] == preferred_country for c in prioritized)
 
     # 1. As-is
-    if _add(query):
+    found = _add(query)
+    if "." in query:   # exchange suffix typed (e.g. "2330.TW"): the exact symbol comes first
+        exact = [c for c in prioritized if c["symbol"].upper() == query.strip().upper()]
+        if exact:
+            return (exact + [c for c in prioritized if c not in exact])[:8]
+    if found:
         return prioritized[:8]
 
     # 2. Strip suffix  (e.g. "7817.T" → "7817")

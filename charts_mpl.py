@@ -233,12 +233,11 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None) ->
                 label=fr.fund_name, color=fc[fi], linewidth=2.5, linestyle=fls[fi])
 
     # Benchmarks
-    _ref_idx = result.funds[0].portfolio_returns.index if result.funds else pd.Index([])
     for i, sym in enumerate(result.bench_tickers):
         label   = result.benchmark_labels[sym]
         bseries = result.bench_returns[sym].dropna()
-        if not _ref_idx.empty:
-            bseries = bseries.loc[_ref_idx[0]:]
+        if bseries.empty:
+            continue
         cum     = (1 + bseries).cumprod() - 1
         zero    = pd.Series([0.0], index=[cum.index[0] - pd.DateOffset(months=1)])
         cum     = pd.concat([zero, cum])

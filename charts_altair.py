@@ -367,13 +367,11 @@ def chart_cum_line(result: AnalysisResult, L: dict, custom_colors: dict | None =
             })
 
     # Benchmarks
-    _ref_idx = result.funds[0].portfolio_returns.index if result.funds else pd.Index([])
     for sym in result.bench_tickers:
         label = result.benchmark_labels[sym]
         bseries = result.bench_returns[sym].dropna()
-        if bseries.empty or _ref_idx.empty:
+        if bseries.empty:
             continue
-        bseries = bseries.loc[_ref_idx[0]:]
         cum = (1 + bseries).cumprod() - 1
         zero_date = cum.index[0] - pd.DateOffset(months=1)
         cum = pd.concat([pd.Series([0.0], index=[zero_date]), cum])

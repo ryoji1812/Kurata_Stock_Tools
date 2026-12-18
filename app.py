@@ -88,6 +88,7 @@ def _new_fund(idx: int = 1) -> dict:
         # fund can't shift another fund's widgets. (id(object()) repeats values.)
         "id": uuid.uuid4().hex,
         "name": f"{_T('fund_default_name')} {idx}",
+        "color": _FUND_COLORS[(idx - 1) % len(_FUND_COLORS)],   # by number, not tab position
         "ticker_rows": [],
         "_sym_last_seq": -9999,
         "_sym_search_results": None,
@@ -607,8 +608,9 @@ def _fund_tabs():
             white-space: nowrap;
         }
 
-        /* Reserve right space so tabs don't slip under "+" */
-        [data-baseweb="tab-list"] {
+        /* Reserve right space so tabs don't slip under "+"
+           (newer Streamlit versions have role="tablist" instead of data-baseweb) */
+        [data-baseweb="tab-list"], [role="tablist"] {
             padding-right: 4rem;
         }
         </style>
@@ -669,7 +671,7 @@ def _fund_tabs():
             # Chart style (color + line style) in expander
             c_key = f"_cp_fund_{fid}"
             s_key = f"_sel_fund_style_{fid}"
-            c_default = _FUND_COLORS[i % len(_FUND_COLORS)]
+            c_default = fund.get("color", _FUND_COLORS[i % len(_FUND_COLORS)])
             c_val = st.session_state.get(c_key, c_default)
             s_val = st.session_state.get(s_key, "solid")
 
@@ -775,7 +777,7 @@ def _get_custom_colors() -> dict:
     for i, fund in enumerate(funds):
         fid = fund["id"]
         fund_colors.append(st.session_state.get(
-            f"_cp_fund_{fid}", _FUND_COLORS[i % len(_FUND_COLORS)]))
+            f"_cp_fund_{fid}", fund.get("color", _FUND_COLORS[i % len(_FUND_COLORS)])))
         fund_styles.append(st.session_state.get(f"_sel_fund_style_{fid}", "solid"))
     return {
         "fund_colors": fund_colors,
@@ -925,12 +927,69 @@ def _dl(f):
 _NOTE_MIN_GAP = 3   # months: a shorter common window than this is just data noise
 
 
+_JA_BENCH = {"Nikkei 225": "日経225"}   # index names as the Japanese notes write them
+
+
+def _late_note(res, fr) -> str | None:
+    """The note for a fund whose results start later than the indices (its weighted
+    stocks were all listed after the start date): what uses which period, grouped
+    by period. None when the fund starts with the indices."""
+    benches = [(s, res.bench_returns[s].dropna()) for s in res.bench_tickers]
+    benches = [(s, b) for s, b in benches if not b.empty]
+    pr = fr.portfolio_returns
+    if not benches or pr.empty:
+        return None
+    p0 = min(b.index[0] for _, b in benches).to_period("M")
+    f0 = pr.index[0].to_period("M")
+    if (f0 - p0).n < _NOTE_MIN_GAP:
+        return None
+    jp  = st.session_state.lang == "JP"
+    day = lambda p: f"{p.year}/{p.month:02d}/01"
+    # analysis period, counted like the stocks' months (monthly prices from the start month)
+    period = int((res.prices.index >= pd.Timestamp(res.start_date).replace(day=1)).sum())
+    months = getattr(fr, "data_months", None) or {}
+    shown  = sorted((t for t, n in months.items() if n <= period - _NOTE_MIN_GAP),
+                    key=lambda t: months[t])[:5]
+    names  = dict(zip(fr.confirmed_df["symbol"], fr.confirmed_df.get("name", fr.confirmed_df["symbol"])))
+    bench_names = _T("data_note_sep").join(
+        _JA_BENCH.get(res.benchmark_labels[s], res.benchmark_labels[s]) if jp else res.benchmark_labels[s]
+        for s, _ in benches)
+    zero = getattr(fr, "risk_zero_filled", False)
+    # the weights' own line only when they were optimized on the months all stocks share
+    w_start = getattr(fr, "risk_start", "")
+    w_line  = (not getattr(fr, "fixed_weights", False) and not zero and w_start)
+    lines = []
+    if w_line and pd.Period(w_start, "M") == f0:
+        lines.append((f0, len(pr), _T("data_note_late_both")))
+    else:
+        if w_line:
+            lines.append((pd.Period(w_start, "M"), getattr(fr, "risk_months", 0), _T("data_note_late_weights")))
+        lines.append((f0, len(pr), _T("data_note_late_results")))
+    lines.append((p0, max(len(b) for _, b in benches), bench_names))
+    lines.sort(key=lambda x: x[0], reverse=True)   # the shortest period first
+    parts = [_T("data_note_late_title").format(fund=fr.fund_name)]
+    if shown:
+        parts.append(_T("data_note_late_cause").format(period=period, tickers=_T("data_note_sep").join(
+            _T("data_note_ticker").format(sym=t, name=(jp and jp_name_for(t)) or names.get(t) or "",
+                                          n=months.get(t, 0)) for t in shown)))
+    if zero and not getattr(fr, "fixed_weights", False):
+        parts.append(_T("data_note_late_zero"))
+    parts.append(_T("data_note_late_lead") + "\n\n" + "\n".join(
+        _T("data_note_late_item").format(start=day(p), n=n, what=what) for p, n, what in lines))
+    parts.append(_T("data_note_late_end").format(benches=bench_names, fund=fr.fund_name, start=day(f0)))
+    return "\n\n".join(parts)
+
+
 def _data_period_notes(res):
     """[(fund_name, "warning"|"error", markdown)] for funds whose risk estimate
     could not use the whole analysis period."""
     jp = st.session_state.lang == "JP"
     notes = []
     for fr in res.funds:
+        late = _late_note(res, fr)
+        if late:   # the indices use a longer period: one visible note for this fund
+            notes.append((fr.fund_name, "late", late))
+            continue
         months  = getattr(fr, "data_months", None) or {}
         period  = getattr(fr, "period_months", 0)
         risk    = getattr(fr, "risk_months", 0)
@@ -1007,6 +1066,16 @@ def _result_notes(res):
             st.warning(msg + "\n\n" + "\n".join(f"- {_asset_label(res, s)}" for s in fr.missing_symbols))
     for name in getattr(res, "dropped_funds", []):
         st.warning(_T("note_dropped_fund").format(fund=name))
+    # too few months for meaningful results
+    n_months = int((res.prices.index >= pd.Timestamp(res.start_date).replace(day=1)).sum())
+    if n_months < 12:
+        st.warning(_T("note_short_period").format(n=n_months))
+    # a minimum weight above 100 / number of assets leaves only equal weights
+    for fr in res.funds:
+        n = len(fr.fund_tickers)
+        if n and not getattr(fr, "fixed_weights", False) and res.min_weight > 1 / n + 1e-9:
+            st.warning(_T("note_equal_weight").format(
+                fund=fr.fund_name, mw=f"{res.min_weight * 100:g}", n=n, eq=f"{100 / n:.4g}"))
     for fr in res.funds:
         kind = getattr(fr, "opt_kind", "tangent")
         if kind != "tangent" and not getattr(fr, "fixed_weights", False):
@@ -1034,6 +1103,11 @@ def _frontier_shown(res, fr) -> bool:
 def _results():
     res = st.session_state.analysis_result
     if res is None: return
+    if st.session_state.get("_chart_lang", st.session_state.lang) != st.session_state.lang:
+        # tables and charts use the column names of the analysis language
+        st.divider()
+        st.info(_T("note_lang_changed"))
+        return
     L = _L[st.session_state.lang]
     st.divider()
     _result_notes(res)
@@ -1084,6 +1158,10 @@ def _results():
     )
     st.caption(_T("note_performance"))
     notes = _data_period_notes(res)
+    for _, level, body in notes:
+        if level == "late":
+            st.warning(body, icon="⚠️")
+    notes = [n for n in notes if n[1] != "late"]
     if notes:
         with st.expander(_T("data_note_title").format(
                 funds=_T("data_note_sep").join(n[0] for n in notes)), expanded=False):
@@ -1227,7 +1305,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.29"
+APP_VERSION = "v3.30"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1458,6 +1536,14 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.30", ["1番目のファンドのデータが短いと、日経225・TOPIX もその短い期間で計算され、2番目以降のファンドと違う期間で比べていた不具合を修正。日経225・TOPIX は設定した分析期間で計算し、それより期間が短いファンドには注意を表示",
+               "ファンドを削除してから新しいファンドを作ると、ほかのファンドと同じ色になることがある不具合を修正",
+               "分析期間が12か月未満のときと、最小投資比率のために均等配分になったときに、注意を表示",
+               "分析のあとで言語を切り替えると、結果の表と図が壊れる不具合を修正（再実行を案内）",
+               "「2330.TW」のように取引所の記号まで入力したときは、対象国の設定に関係なく、その銘柄を確定するようにした",
+               "Excel の期待リターン・リスク・シャープレシオを、文字ではなく数値で出力するようにした",
+               "投資比率の表で、各銘柄の比率の合計が「合計」行と合わないことがある不具合を修正",
+               "スマホなど幅の狭い画面で、右端のタブ（TOPIX など）が「＋」の下に隠れて押せない不具合を修正"]),
     ("v3.29", ["見つからない銘柄や、候補を選んでいない銘柄が残っているときは、分析を実行できないようにした"]),
     ("v3.28", ["「理論と使い方」のページを追加（ポートフォリオ理論の解説と、レポートの書き方）",
                              "「更新履歴」のページを追加し、左のメニューでページを切り替えられるようにした",
@@ -1518,7 +1604,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
-    "v3.29": "2026/12/16", "v3.28": "2026/12/14",
+    "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",
     "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
     "v3.23": "2026/12/09", "v3.22": "2026/12/09", "v3.21": "2026/12/09",
     "v3.20": "2026/12/08", "v3.19": "2026/12/01", "v3.18": "2026/12/01",
