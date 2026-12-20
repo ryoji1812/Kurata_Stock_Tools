@@ -3,6 +3,7 @@ app.py — Max Sharpe Portfolio Analyzer
 Run:  streamlit run app.py
 """
 from __future__ import annotations
+import gc
 import json
 import uuid
 from datetime import date, datetime, timedelta
@@ -846,14 +847,13 @@ def _run_button():
     return st.button(_T("btn_run"), type="primary", disabled=blocked, key="run")
 
 
-def _autosave(res, L: dict, chart_bytes: dict) -> None:
+def _autosave(res, chart_bytes: dict) -> None:
     """分析結果を ./portfolios/<name>_<timestamp>/ に自動保存する（zip 以外）。"""
     ts      = res.timestamp.replace("-", ".").replace(" ", "_").replace(":", ".")
     out_dir = Path("portfolios") / f"{res.portfolio_name}_{ts}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "analysis_results.xlsx").write_bytes(build_analysis_xlsx(res, L))
-    (out_dir / "resolved_symbols.xlsx").write_bytes(build_resolved_xlsx(res))
-    (out_dir / "output.json").write_bytes(build_output_json(res, L))
+    for fname, data in res._files.items():
+        (out_dir / fname).write_bytes(data)
     for fname, data in chart_bytes.items():
         if data:
             (out_dir / fname).write_bytes(data)
@@ -904,7 +904,11 @@ def _analyse():
             multi_funds     = multi_funds,
         )
         _p(_T("step_done"))
-        st.session_state.analysis_result = res
+        # Files made once here, not on every page run. They belong to the result, and the result
+        # is stored only when all are ready: a run that is cut off cannot mix old and new.
+        res._files = {"analysis_results.xlsx": build_analysis_xlsx(res, L),
+                      "resolved_symbols.xlsx": build_resolved_xlsx(res),
+                      "output.json": build_output_json(res, L)}
         cc = _get_custom_colors()
         chart_bytes = {
             "cumulative_return_summary.png":    cm.mpl_cum_bar(res, L, custom=cc),
@@ -917,10 +921,11 @@ def _analyse():
                 continue
             chart_bytes[png] = cm.mpl_efficient_frontier(
                 res, L, fund_idx=fi, show_assets=st.session_state.get("ef_show_assets", True))
+        st.session_state.analysis_result = res
         st.session_state.chart_bytes = chart_bytes
         st.session_state["_chart_lang"] = st.session_state.lang
         st.session_state["_ef_png_assets"] = st.session_state.get("ef_show_assets", True)
-        _autosave(res, L, chart_bytes)
+        _autosave(res, chart_bytes)
     except NoPriceDataError:
         st.session_state["_run_error"] = _T("err_no_price_data")
     except PricesRefusedError:
@@ -934,7 +939,7 @@ def _analyse():
 def _sec(t, d): st.subheader(_T(t)); st.markdown(_T(d))
 def _dl(f):
     d = st.session_state.chart_bytes.get(f, b"")
-    if d: st.download_button(_T("btn_download_png"), d, f, "image/png", key=f"dl_{f}")
+    if d: st.download_button(_T("btn_download_png"), d, f, "image/png", key=f"dl_{f}", on_click="ignore")
 
 _NOTE_MIN_GAP = 3   # months: a shorter common window than this is just data noise
 
@@ -1180,10 +1185,10 @@ def _results():
             for i, (_, _, body) in enumerate(notes):
                 if i: st.divider()
                 st.markdown(body)
-    xlsx_b = build_analysis_xlsx(res, L)
-    res_b  = build_resolved_xlsx(res)
+    xlsx_b, res_b, json_b = (res._files[n] for n in (
+        "analysis_results.xlsx", "resolved_symbols.xlsx", "output.json"))
     st.download_button(_T("download_xlsx"), xlsx_b, "analysis_results.xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="xl")
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="xl", on_click="ignore")
 
     cc = _get_custom_colors()
 
@@ -1233,6 +1238,7 @@ def _results():
                     st.session_state.chart_bytes[png] = cm.mpl_efficient_frontier(
                         res, Lc, fund_idx=fi, show_assets=show)
             st.session_state["_ef_png_assets"] = show
+            res._zip = None   # made again below
         return show
 
     if not any(_frontier_shown(res, fr) for fr in res.funds):
@@ -1256,18 +1262,19 @@ def _results():
     _dl("cumulative_return_timeseries.png")
 
     st.divider(); st.subheader(_T("btn_download_all"))
-    json_b = build_output_json(res, L)
-    zip_b  = build_zip(xlsx_bytes=xlsx_b, resolved_bytes=res_b,
-                       json_bytes=json_b, chart_bytes=st.session_state.chart_bytes)
+    zip_b = getattr(res, "_zip", None)
+    if not zip_b:
+        zip_b = res._zip = build_zip(xlsx_bytes=xlsx_b, resolved_bytes=res_b,
+                                     json_bytes=json_b, chart_bytes=st.session_state.chart_bytes)
     _ts = res.timestamp.replace("-", ".").replace(" ", "_").replace(":", ".")
     _zip_name = f"{res.portfolio_name}_{_ts}.zip"
     cz, cj, cr = st.columns(3)
     cz.download_button(_T("btn_download_all"), zip_b,
-        _zip_name, "application/zip", key="zip")
+        _zip_name, "application/zip", key="zip", on_click="ignore")
     cj.download_button(_T("download_json"), json_b, "output.json",
-        "application/json", key="json_dl")
+        "application/json", key="json_dl", on_click="ignore")
     cr.download_button(_T("download_resolved"), res_b, "resolved_symbols.xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="res_dl")
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="res_dl", on_click="ignore")
 
 
 # During the analysis: disable what would interrupt it (any widget triggers a rerun).
@@ -1317,7 +1324,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.32"
+APP_VERSION = "v3.33"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1499,7 +1506,7 @@ def _guide_page():
                 with st.container(key="guide_note"):
                     st.markdown(f"**{title}**")
                     with st.container(horizontal_alignment="center"), st.container(width=550):
-                        st.image(str(img), width="stretch")   # 125 mm in the document
+                        st.image(str(img), width="stretch", output_format="PNG")   # 125 mm in the document
                     st.markdown("\n\n".join(lines))
                 return
             body = "\n\n".join(([f"**{title}**"] if title else []) + list(lines))
@@ -1531,12 +1538,12 @@ def _guide_page():
         def IMGP(path, width_mm=160, caption=None):
             if width_mm <= 110:             # a chart: figure on the left, its text on the right
                 left, right = st.columns(2, gap="large", vertical_alignment="center")
-                left.image(str(path), caption=caption, width="stretch")
+                left.image(str(path), caption=caption, width="stretch", output_format="PNG")
                 side[0] = right
             else:                           # a wide figure: its own size, in the middle
                 side[0] = None              # (a box of that width: narrower on a phone)
                 with st.container(horizontal_alignment="center"), st.container(width=round(width_mm * 4.4)):
-                    st.image(str(path), caption=caption, width="stretch")
+                    st.image(str(path), caption=caption, width="stretch", output_format="PNG")
 
         exec(src, {**names, "H": H, "P": P, "B": B, "BOX": BOX, "TABLE": TABLE, "IMGP": IMGP})
         side[0] = None
@@ -1548,6 +1555,9 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.33", ["前回の更新（v3.32）が原因で、上場廃止になった銘柄が警告なしで計算に入ることがある不具合を、緊急で修正",
+               "分析、銘柄の貼り付け、ページの切り替えなどにかかる時間を短くした（計算結果は変わらない）",
+               "何人かが同時に使うと、ダウンロードした PNG の余白や大きさが変わることがある不具合を修正"]),
     ("v3.32", ["英語表示でダウンロードした Excel ファイルが開けない不具合を修正",
                "Yahoo Finance が混み合って株価がそろわないとき、英語のエラーや誤った計算結果を出さず、お知らせを表示するようにした",
                "分析終了日や Excel の「最終計算日時」などの日付と時刻を、日本時間に統一",
@@ -1623,6 +1633,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.33": "2026/12/21",
     "v3.32": "2026/12/20",
     "v3.31": "2026/12/18", "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",
     "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
@@ -1680,6 +1691,14 @@ _NAV_CSS = """
 """
 
 
+@st.cache_resource(show_spinner=False)
+def _settle_in():
+    """Once per server start: what is loaded now stays for good, so the tidying that Streamlit
+    does after every page run can skip it."""
+    gc.collect()
+    gc.freeze()
+
+
 if __name__ == "__main__":
     # page menu in the sidebar (colours: .streamlit/config.toml);
     # only the open page runs its code
@@ -1696,3 +1715,4 @@ if __name__ == "__main__":
         _header()
     st.markdown(_NAV_CSS, unsafe_allow_html=True)
     _pg.run()
+    _settle_in()

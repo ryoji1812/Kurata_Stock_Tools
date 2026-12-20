@@ -37,7 +37,7 @@ import os, tempfile
 import streamlit as st
 import streamlit.components.v1 as _cv1
 from symbol_resolver import search_suggestions, best_match, resolve_edinet_pick
-from edinet_codelist import has_japanese, jp_name_for
+from edinet_codelist import has_japanese, jp_name_for, tokyo_stock
 
 # ── Component singleton ───────────────────────────────────────────────────────
 _COMP = None
@@ -221,7 +221,10 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         if not query:
             return "none"
         take_rows(cv, fund)
-        results = search_suggestions(query, st.session_state.get("user_country", "JP"))
+        country = st.session_state.get("user_country", "JP")
+        # Return before the candidates are shown: the top one is taken, so the list is enough
+        hit = tokyo_stock(query) if action == "search_now" and country == "JP" else None
+        results = [hit] if hit else search_suggestions(query, country)
         fund["_sym_search_results"] = {
             "single":       True,
             "row_id":       rid,

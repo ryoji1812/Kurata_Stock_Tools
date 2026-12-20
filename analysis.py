@@ -9,7 +9,9 @@ Returns an AnalysisResult dataclass with everything needed for charts/downloads.
 from __future__ import annotations
 
 import json
+import os
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -170,9 +172,15 @@ class AnalysisResult:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+@lru_cache(maxsize=2)
+def _read_benchmarks(path: str, changed: float) -> dict:
+    """The index settings. Reading this format is slow, and each page run needs them 2-3 times."""
+    with open(path, "r", encoding="utf-8") as f:
+        return json5.load(f)
+
+
 def _load_benchmarks(json5_path: str, user_country: str):
-    with open(json5_path, "r", encoding="utf-8") as f:
-        data = json5.load(f)
+    data = _read_benchmarks(json5_path, os.path.getmtime(json5_path))
     cfg        = data.get(user_country) or data["DEFAULT"]
     benchmarks = sorted(cfg["benchmarks"], key=lambda x: x.get("priority", 99))
     return cfg, benchmarks, data
@@ -181,6 +189,36 @@ def _load_benchmarks(json5_path: str, user_country: str):
 def _max_drawdown(series: pd.Series) -> float:
     cummax = series.cummax()
     return float((series / cummax - 1.0).min())
+
+
+def frontier_points(fr) -> tuple[list[float], list[float]]:
+    """(risks, returns) in % along a fund's efficient frontier: computed once per result,
+    for the chart and the PNG. One optimizer for all points: only its target return changes."""
+    if not hasattr(fr, "_frontier_pts"):
+        ef = EfficientFrontier(fr.mu, fr.S)
+        vols, rets = [], []
+        for r in np.linspace(float(fr.mu.min()), float(fr.mu.max()), 60):
+            try:
+                ef.efficient_return(float(r))
+                rp, vp, _ = ef.portfolio_performance()
+                vols.append(float(vp) * 100)
+                rets.append(float(rp) * 100)
+            except Exception:
+                pass
+        fr._frontier_pts = (vols, rets)
+    return fr._frontier_pts
+
+
+def _know_time_zones(tickers: list[str]) -> None:
+    """yfinance first asks for the time zone of every stock it has not seen. The Japanese ones
+    are known, so half the questions are saved."""
+    try:
+        store = yf.cache.get_tz_cache()
+        for t in tickers:
+            if store.lookup(t) is None and _infer_country_from_symbol(t) == "JP":
+                store.store(t, "Asia/Tokyo")
+    except Exception:
+        pass   # it asks, as before
 
 
 def _perf_stats(series: pd.Series) -> tuple[float, float, float]:
@@ -303,17 +341,18 @@ def run_analysis(
     first_month = pd.Timestamp(start_date).replace(day=1)
     fetch_start = (first_month - pd.DateOffset(months=1)).strftime("%Y-%m-%d")
 
+    _know_time_zones(all_tickers)
     prices_raw = yf.download(
         all_tickers,
         start    = fetch_start,
         end      = end_date,
         interval = "1mo",
         progress = False,
-        auto_adjust = True,
+        auto_adjust = False,
     )
 
     if isinstance(prices_raw.columns, pd.MultiIndex):
-        prices = prices_raw["Close"].copy()
+        prices = prices_raw["Adj Close"].copy()
     else:
         prices = prices_raw.copy()
 
@@ -334,8 +373,8 @@ def run_analysis(
     if _alt:
         try:
             raw = yf.download(sorted({a for v in _alt.values() for a in v}), start=fetch_start,
-                              end=end_date, interval="1mo", progress=False, auto_adjust=True)
-            alt_px = raw["Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
+                              end=end_date, interval="1mo", progress=False, auto_adjust=False)
+            alt_px = raw["Adj Close"] if isinstance(raw.columns, pd.MultiIndex) else raw
             for t, cands in _alt.items():
                 for a in cands:
                     if a in alt_px.columns and alt_px[a].notna().any():
@@ -365,12 +404,17 @@ def run_analysis(
         fund_inputs = [_use_alt(fi) for fi in fund_inputs]
         all_confirmed_dfs = [fi["confirmed_df"] for fi in fund_inputs]
         all_fund_tickers_unique = sorted({_renamed.get(t, t) for t in all_fund_tickers_unique})
+    # No price in the last two months = no longer listed: left out like a stock without any data.
+    # (Carried on to today, its last price would make it look like a stock without risk.)
+    _since = prices.index[-2:][0]
+    prices = prices.drop(columns=[t for t in all_fund_tickers_unique
+                                  if t in prices.columns and prices.loc[_since:, t].isna().all()])
     for t in _missing:
         if _infer_country_from_symbol(t) == "JP":
             _progress(L.get("step_download", "Downloading prices...")
                       + f" ({t} → Yahoo Finance Japan…)")
             jp_s = _yahoo_jp_fetch_monthly(t, fetch_start, end_date)
-            if not jp_s.empty:
+            if not jp_s.empty and jp_s.index[-1] >= _since:
                 prices[t] = jp_s.reindex(prices.index, method="ffill")
 
     available_fund_tickers = [t for t in all_fund_tickers_unique if t in prices.columns]
@@ -407,12 +451,12 @@ def run_analysis(
             if fx_ticker not in _fx_cache:
                 fx_raw = yf.download(
                     fx_ticker, start=fetch_start, end=end_date,
-                    interval="1mo", progress=False, auto_adjust=True,
+                    interval="1mo", progress=False, auto_adjust=False,
                 )
                 if fx_raw.dropna(how="all").empty:
                     _stop_if_refused([fx_ticker], fetch_start, end_date)
                 if isinstance(fx_raw.columns, pd.MultiIndex):
-                    fx_s = fx_raw["Close"].squeeze()
+                    fx_s = fx_raw["Adj Close"].squeeze()
                 else:
                     fx_s = fx_raw.squeeze()
                 _fx_cache[fx_ticker] = fx_s.reindex(prices.index, method="ffill")

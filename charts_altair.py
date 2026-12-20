@@ -10,8 +10,7 @@ import numpy as np
 import pandas as pd
 import altair as alt
 
-from analysis import AnalysisResult
-from pypfopt import EfficientFrontier
+from analysis import AnalysisResult, frontier_points
 
 
 # ── Palette ────────────────────────────────────────────────────────────────────
@@ -195,21 +194,7 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     S   = fr.S
     rfr = result.risk_free_rate
 
-    # Frontier curve: ~1.5 s per fund, so computed once per result (reruns reuse it)
-    if not hasattr(fr, "_frontier_pts"):
-        target_returns = np.linspace(float(mu.min()), float(mu.max()), 60)
-        vols, rets = [], []
-        for r in target_returns:
-            try:
-                ef_tmp = EfficientFrontier(mu, S)
-                ef_tmp.efficient_return(r)
-                rp, vp, _ = ef_tmp.portfolio_performance()
-                vols.append(float(vp) * 100)
-                rets.append(float(rp) * 100)
-            except Exception:
-                pass
-        fr._frontier_pts = (vols, rets)
-    vols, rets = fr._frontier_pts
+    vols, rets = frontier_points(fr)
 
     frontier_df = pd.DataFrame({"vol": vols, "ret": rets})
 

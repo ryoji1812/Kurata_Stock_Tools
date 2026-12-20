@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import re
 import sys
+import threading
 import time
 import requests
 import streamlit as st
 import yfinance as yf
 from bs4 import BeautifulSoup
-from edinet_codelist import has_japanese, search_jp_names, jp_name_for
+from edinet_codelist import has_japanese, search_jp_names, jp_name_for, tokyo_stock
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 YAHOO_SEARCH_URL = "https://query2.finance.yahoo.com/v1/finance/search"
@@ -132,11 +133,24 @@ def _infer_country_from_symbol(symbol: str) -> str | None:
 
 # ── Raw search (cached per session) ───────────────────────────────────────────
 
+_last_ask = [0.0]
+_ask_lock = threading.Lock()
+
+
+def _take_turn() -> None:
+    """At most one search question every REQUEST_INTERVAL seconds, whoever asks."""
+    with _ask_lock:
+        wait = _last_ask[0] + REQUEST_INTERVAL - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _last_ask[0] = time.monotonic()
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def _yahoo_search_cached(query: str, count: int = 20) -> list[dict]:
     wait = 1.0
     for attempt in range(3):
-        time.sleep(REQUEST_INTERVAL)
+        _take_turn()
         try:
             r = requests.get(
                 YAHOO_SEARCH_URL,
@@ -408,6 +422,8 @@ def resolve_edinet_pick(symbol: str) -> dict | None:
     出力（グラフ・Excel）の銘柄名を証券コード入力時と揃えるため、
     4 桁コードで通常の検索を行い、同じ symbol の候補を返す。
     """
+    if hit := tokyo_stock(symbol):
+        return hit
     code = re.sub(r"\.[A-Za-z]+$", "", symbol)
     for c in search_suggestions(code, "JP"):
         if c["symbol"].upper() == symbol.upper():
@@ -418,9 +434,12 @@ def resolve_edinet_pick(symbol: str) -> dict | None:
 def best_match(query: str, preferred_country: str) -> dict | None:
     """
     Return best match for a query.
+    A code in the list of Japanese companies needs no question to Yahoo.
     Falls back to direct yfinance lookup for JP numeric codes
     when the Yahoo Finance search API returns nothing.
     """
+    if preferred_country == "JP" and (hit := tokyo_stock(query)):
+        return hit
     candidates = search_suggestions(query, preferred_country)
     if candidates:
         return candidates[0]
