@@ -15,9 +15,8 @@ import matplotlib_fontja  # noqa: F401 — enables Japanese fonts
 
 import numpy as np
 import pandas as pd
-from pypfopt import EfficientFrontier
 
-from analysis import AnalysisResult
+from analysis import AnalysisResult, frontier_points
 from charts_altair import _FUND_COLORS
 
 FIG_W, FIG_H  = 12, 6
@@ -113,7 +112,7 @@ def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None) -> 
     for rect, val in zip(bars, values):
         ax.text(rect.get_x() + rect.get_width() / 2, rect.get_height(),
                 f"{val:.2f}%", ha="center", va="bottom", fontsize=9)
-    plt.tight_layout()
+    fig.tight_layout()
     return _to_bytes(fig)
 
 
@@ -127,7 +126,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     fr = result.funds[fund_idx] if fund_idx < len(result.funds) else None
     if fr is None:
         fig, ax = plt.subplots(figsize=(10, 6))
-        plt.tight_layout()
+        fig.tight_layout()
         return _to_bytes(fig)
 
     mu  = fr.mu
@@ -137,17 +136,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     fig, ax = plt.subplots(figsize=(10, 6))   # 縦横比 3:5
 
     # Frontier curve
-    target_returns = np.linspace(float(mu.min()), float(mu.max()), 50)
-    vols, rets = [], []
-    for r in target_returns:
-        try:
-            ef_tmp = EfficientFrontier(mu, S)
-            ef_tmp.efficient_return(r)
-            rp, vp, _ = ef_tmp.portfolio_performance()
-            vols.append(float(vp) * 100)
-            rets.append(float(rp) * 100)
-        except Exception:
-            pass
+    vols, rets = frontier_points(fr)
     if vols:
         ax.plot(vols, rets, linestyle="--", color="gray", label=L["chart_frontier_curve"])
 
@@ -211,7 +200,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     ax.set_ylabel(L["ef_ylabel"], fontsize=11)
     ax.legend(fontsize=9)
     ax.grid(True, alpha=GRID_ALPHA)
-    plt.tight_layout()
+    fig.tight_layout()
     return _to_bytes(fig)
 
 
@@ -249,5 +238,5 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None) ->
     ax.set_ylabel(L["chart_cum_ret"], fontsize=11)
     ax.legend(fontsize=9)
     ax.grid(True, alpha=GRID_ALPHA)
-    plt.tight_layout()
+    fig.tight_layout()
     return _to_bytes(fig)
