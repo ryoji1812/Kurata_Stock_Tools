@@ -103,6 +103,7 @@ _L: dict[str, dict[str, str]] = {
             "この表の値と少し異なります。"
         ),
         "err_no_price_data": "株価データのある銘柄がないため、分析できませんでした。上場廃止などの可能性があります。投資比率や分析期間も確認してください。問題がなければ、時間をおいて試してください。",
+        "err_prices_refused": "株価の取得元（Yahoo Finance）が混み合っていて、株価がそろいませんでした。しばらく待ってから、もう一度「分析を実行」を押してください。",
         "asset_label":       "{code}（{name}）",
         "note_period":       "分析期間：{start} 〜 {end}",
         "note_missing":      "⚠️ {fund}：次の銘柄は株価データがないため、計算から除きました。上場廃止などの可能性があります。",
@@ -354,6 +355,7 @@ _L: dict[str, dict[str, str]] = {
             "adjustment that dampens extreme values arising by chance, so they differ slightly from this table."
         ),
         "err_no_price_data": "The analysis could not run because none of the stocks has price data. They may have been delisted. Please also check the weights and the analysis period. If nothing is wrong, try again later.",
+        "err_prices_refused": "Yahoo Finance, the source of the prices, is busy, so not all prices could be fetched. Please wait a while, then click \"Run Analysis\" again.",
         "asset_label":       "{code} ({name})",
         "note_period":       "Analysis period: {start} – {end}",
         "note_missing":      "⚠️ {fund}: the following stocks were left out of the calculation because they have no price data. They may have been delisted.",
@@ -502,7 +504,7 @@ _L: dict[str, dict[str, str]] = {
         "excel_exp_return":  "Expected Annual Return",
         "excel_ann_risk":    "Annual Risk (Std Dev)",
         "excel_sharpe":      "Sharpe Ratio",
-        "excel_perf_title":  "--- Performance Comparison Summary ---",
+        "excel_perf_title":  "--- Performance Comparison ---",   # Excel allows 31 characters
     },
 }
 

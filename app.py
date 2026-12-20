@@ -13,7 +13,7 @@ import streamlit as st
 
 from lang import get_text, _L
 from symbol_input_component import render_symbol_table, handle_fund, take_rows
-from analysis import run_analysis, NoPriceDataError
+from analysis import JST, run_analysis, NoPriceDataError, PricesRefusedError
 import charts_altair as ca
 import charts_mpl    as cm
 from downloads import (
@@ -163,7 +163,7 @@ def _ensure_fund_ids(funds: list[dict]) -> None:
 
 
 def _init():
-    today = date.today()
+    today = datetime.now(JST).date()
     _sd_default = today - timedelta(days=5 * 365)
     for k, v in dict(
         lang="JP", portfolio_name="MyPortfolio",
@@ -410,7 +410,7 @@ def _header():
         _opts   = ["JP", "EN"]
         _labels = {"JP": "日本語", "EN": "English"}
         sel = st.selectbox(
-            "",
+            "言語 / Language",   # hidden below; Streamlit may reject an empty label one day
             options=_opts,
             index=_opts.index(st.session_state.lang),
             format_func=lambda x: _labels[x],
@@ -434,7 +434,7 @@ def _period():
     )
     # same inner space as the fund tabs, so the input fields line up
     with st.container(key="period_body"):
-        today = date.today()
+        today = datetime.now(JST).date()
         c1, c2 = st.columns(2)
         with c1:
             sd = st.date_input(
@@ -923,6 +923,8 @@ def _analyse():
         _autosave(res, L, chart_bytes)
     except NoPriceDataError:
         st.session_state["_run_error"] = _T("err_no_price_data")
+    except PricesRefusedError:
+        st.session_state["_run_error"] = _T("err_prices_refused")
     except Exception as e:
         ph.error(f"{_T('analysis_error')}: {e}"); raise
     finally:
@@ -1315,7 +1317,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.31"
+APP_VERSION = "v3.32"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1546,6 +1548,11 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.32", ["英語表示でダウンロードした Excel ファイルが開けない不具合を修正",
+               "Yahoo Finance が混み合って株価がそろわないとき、英語のエラーや誤った計算結果を出さず、お知らせを表示するようにした",
+               "分析終了日や Excel の「最終計算日時」などの日付と時刻を、日本時間に統一",
+               "Yahoo Finance にない銘柄の株価を、少ない問い合わせ回数で取得するようにした",
+               "使っている部品（Streamlit・yfinance・pandas・日本語フォント）の今後の更新で動かなくなるおそれのある部分を、先に直した（見た目と計算結果は変わらない）"]),
     ("v3.31", ["スマホなど幅の狭い画面で、タブを横に送ると、タブの下の線が途中で切れる不具合を修正",
                "Streamlit が将来削除すると予告しているプログラムの書き方を、新しい書き方に置き換えた（見た目と動作は変わらない）"]),
     ("v3.30", ["1番目のファンドのデータが短いと、日経225・TOPIX もその短い期間で計算され、2番目以降のファンドと違う期間で比べていた不具合を修正。日経225・TOPIX は設定した分析期間で計算し、それより期間が短いファンドには注意を表示",
@@ -1616,6 +1623,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.32": "2026/12/20",
     "v3.31": "2026/12/18", "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",
     "v3.27": "2026/12/11", "v3.26": "2026/12/10", "v3.25": "2026/12/10", "v3.24": "2026/12/10",
     "v3.23": "2026/12/09", "v3.22": "2026/12/09", "v3.21": "2026/12/09",
