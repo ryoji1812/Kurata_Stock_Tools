@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import json5
@@ -21,9 +21,37 @@ import yfinance as yf
 from pypfopt import EfficientFrontier, expected_returns, risk_models
 from symbol_resolver import _yahoo_jp_fetch_monthly, _infer_country_from_symbol
 
+# Open yfinance's time-zone store once, at server start. Otherwise the threads of the first
+# download all create it at once, and one stock may get lost ("database is locked").
+try:
+    yf.cache.get_tz_cache().lookup("^N225")   # reads this store only, asks nothing outside
+except Exception:
+    pass   # only a precaution: the download works without it
+
+
+# Dates and times are shown in Japan time, whatever the server's own clock is set to
+JST = timezone(timedelta(hours=9))
+
 
 class NoPriceDataError(ValueError):
     """No fund has any asset with price data."""
+
+
+class PricesRefusedError(RuntimeError):
+    """Yahoo Finance is turning requests away for now."""
+
+
+def _stop_if_refused(missing: list[str], start: str, end: str) -> None:
+    """Prices are missing: stop if Yahoo Finance is turning us away. If it simply does not
+    have the stock, asking once more gives an empty answer and the analysis goes on."""
+    if not missing:
+        return
+    try:
+        refused = not yf.Ticker(missing[0]).history(start=start, end=end, interval="1mo").empty
+    except Exception as e:
+        refused = type(e).__name__ == "YFRateLimitError"
+    if refused:
+        raise PricesRefusedError(f"no prices for {missing}")
 
 
 # ── Result containers ─────────────────────────────────────────────────────────
@@ -185,7 +213,7 @@ def _calc_portfolio_returns(
 
 
 def _calc_risk_metrics(series: pd.Series, bench: pd.Series, L: dict) -> dict:
-    aligned = pd.concat([series, bench], axis=1).dropna()
+    aligned = pd.concat([series, bench], axis=1, sort=True).dropna()
     cov     = np.cov(aligned.iloc[:, 0], aligned.iloc[:, 1])
     beta    = cov[0, 1] / cov[1, 1] if cov[1, 1] != 0 else float("nan")
     var_95  = float(np.percentile(series.dropna(), 5))
@@ -294,6 +322,10 @@ def run_analysis(
     # Yahoo Finance 国際 API にない JP 株への価格フォールバック
     _missing = [t for t in all_fund_tickers_unique
                 if t not in prices.columns or prices[t].isna().all()]
+    if prices.empty:   # nothing came back, not even the indexes
+        raise PricesRefusedError("no prices at all")
+    _stop_if_refused(_missing + [t for t in benchmark_tickers if t not in prices.columns],
+                     fetch_start, end_date)
     # Fukuoka / Sapporo-only stocks have no Tokyo (.T) prices: try the same 4-digit code
     # there, in one batch (letters in a code: ".F" may be a Frankfurt symbol, so skipped)
     _alt = {t: [f"{t[:4]}.F", f"{t[:4]}.S"] for t in _missing
@@ -377,6 +409,8 @@ def run_analysis(
                     fx_ticker, start=fetch_start, end=end_date,
                     interval="1mo", progress=False, auto_adjust=True,
                 )
+                if fx_raw.dropna(how="all").empty:
+                    _stop_if_refused([fx_ticker], fetch_start, end_date)
                 if isinstance(fx_raw.columns, pd.MultiIndex):
                     fx_s = fx_raw["Close"].squeeze()
                 else:
@@ -560,7 +594,7 @@ def run_analysis(
             for col, val in bm.items():
                 comparison_df.loc[comparison_df[L["col_portfolio"]] == benchmark_labels[sym], col] = val
 
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
 
     return AnalysisResult(
         portfolio_name     = portfolio_name,

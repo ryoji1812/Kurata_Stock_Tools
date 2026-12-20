@@ -11,7 +11,7 @@ import io
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import japanize_matplotlib  # noqa: F401 — enables Japanese fonts
+import matplotlib_fontja  # noqa: F401 — enables Japanese fonts
 
 import numpy as np
 import pandas as pd

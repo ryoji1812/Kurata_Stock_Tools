@@ -337,81 +337,62 @@ def _yahoo_jp_lookup(code: str) -> dict | None:
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def _yahoo_jp_fetch_monthly(ticker: str, start: str, end: str) -> "pd.Series":
-    """Yahoo Finance Japan のデイリー履歴をページネーションで取得し月次 Close Series を返す。
+def _yahoo_jp_monthly_table(ticker: str, start: str, end: str) -> dict:
+    """Yahoo Finance Japan の月ごとの時系列（1 ページ 20 か月）を読み {"2026-12-01": 終値} を返す。"""
+    closes: dict = {}
+    for page in range(1, 20):  # 安全上限 19 ページ（約 30 年分）
+        r = requests.get(
+            f"https://finance.yahoo.co.jp/quote/{ticker}/history",
+            params={"from": start.replace("-", ""), "to": end.replace("-", ""),
+                    "timeFrame": "m", "page": page},
+            headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ja"},
+            timeout=10,
+        )
+        if r.status_code == 404:  # 銘柄がない
+            break
+        r.raise_for_status()      # 断られたら例外にする（空の結果をキャッシュに残さない）
 
-    Yahoo Finance 国際 API にない JP 株（例: 7817.T）向けのフォールバック。
-    ページあたり 20 営業日、resample('ME').last() で月次変換する。
+        table = BeautifulSoup(r.text, "html.parser").find("table")
+        rows  = 0
+        for tr in table.find_all("tr") if table else []:
+            cells = [x.get_text(strip=True) for x in tr.find_all(["th", "td"])]
+            m = re.match(r"(\d{4})/(\d{1,2})$", cells[0]) if cells else None
+            if not m:
+                continue
+            rows += 1
+            try:
+                # cells[6] = 調整後終値、cells[4] = 終値（cells[6] が空なら cells[4] を使用）
+                closes[f"{m[1]}-{int(m[2]):02d}-01"] = float((cells[6] or cells[4]).replace(",", ""))
+            except (ValueError, IndexError):
+                continue
+        if rows < 20:
+            break
+        time.sleep(REQUEST_INTERVAL)
+    return closes
+
+
+def _yahoo_jp_fetch_monthly(ticker: str, start: str, end: str) -> "pd.Series":
+    """Yahoo Finance Japan の月次 Close Series を返す（取れなければ空）。
+
+    Yahoo Finance 国際 API にない JP 株（例: 9914.T）向けのフォールバック。5 年分で 4 ページ。
     """
     import pandas as pd
 
-    start_dt, end_dt = pd.Timestamp(start), pd.Timestamp(end)
-    daily: dict = {}
-
-    for page in range(1, 120):  # 安全上限 120 ページ（約 10 年分）
-        try:
-            r = requests.get(
-                f"https://finance.yahoo.co.jp/quote/{ticker}/history",
-                params={"timeFrame": "d", "page": page},
-                headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ja"},
-                timeout=10,
-            )
-            if r.status_code != 200:
-                break
-        except Exception:
-            break
-
-        soup   = BeautifulSoup(r.text, "html.parser")
-        tables = soup.find_all("table")
-        if not tables:
-            break
-
-        found  = False
-        oldest = None
-        for tr in tables[0].find_all("tr"):
-            th  = tr.find("th")
-            tds = tr.find_all("td")
-            if not (th and tds):
-                continue
-            date_str = th.get_text(strip=True)
-            if not re.match(r"\d{4}/\d+/\d+", date_str):
-                continue
-            try:
-                dt    = pd.Timestamp(date_str.replace("/", "-"))
-                vals  = [td.get_text(strip=True) for td in tds]
-                # td[5] = 調整後終値、td[3] = 終値（td[5] が空なら td[3] を使用）
-                raw   = vals[5] if len(vals) > 5 and vals[5] else vals[3]
-                price = float(raw.replace(",", ""))
-                found  = True
-                oldest = dt
-                if start_dt <= dt <= end_dt:
-                    daily[dt] = price
-            except (ValueError, IndexError):
-                continue
-
-        if not found or (oldest is not None and oldest < start_dt):
-            break
-        time.sleep(REQUEST_INTERVAL)
-
-    if not daily:
-        import pandas as pd
-        return pd.Series(dtype=float)
-
-    import pandas as pd
-    return pd.Series(daily).sort_index().resample("MS").last()
+    try:
+        closes = _yahoo_jp_monthly_table(ticker, start, end)
+    except Exception:
+        closes = {}
+    return pd.Series(list(closes.values()), index=pd.to_datetime(list(closes)), dtype=float).sort_index()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _yf_direct_lookup(symbol: str) -> dict | None:
     """Directly validate a ticker via yfinance when search API returns nothing."""
     try:
-        t = yf.Ticker(symbol)
-        fi = t.fast_info
-        # fast_info.last_price is None for invalid tickers
-        price = getattr(fi, "last_price", None)
-        if price is None or price == 0:
+        # info alone has the price, name and exchange (fast_info is deprecated since yfinance 1.9)
+        info = yf.Ticker(symbol).get_info() or {}
+        if not info.get("regularMarketPrice"):   # missing for invalid tickers
             return None
-        info = t.get_info() or {}
         name = info.get("shortName") or info.get("longName") or symbol
         exch = info.get("exchange") or ""
         return {"symbol": symbol, "name": name,
