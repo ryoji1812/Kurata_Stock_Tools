@@ -186,6 +186,8 @@ _L: dict[str, dict[str, str]] = {
         "section_frontier": "効率的フロンティア",
         "label_show_assets": "銘柄の点を表示",
         "help_show_assets":  "オフにすると、全ファンドの図とダウンロードするPNGから銘柄の点を消します。計算結果は変わりません。",
+        "label_show_bench":  "{names} を表示",
+        "help_show_bench":   "オフにすると、「累積リターン比較」と「累積リターン推移」のグラフと、ダウンロードするPNGから {names} を消します。表と計算結果は変わりません。",
         "desc_frontier": (
             "横軸がリスク（値動きの大きさ）、縦軸がリターン（利益率）です。"
             "黄色の■が今回の最適ポートフォリオ、赤い点は大きな下落を経験した銘柄です。"
@@ -438,6 +440,8 @@ _L: dict[str, dict[str, str]] = {
         "section_frontier": "Efficient Frontier",
         "label_show_assets": "Show stock points",
         "help_show_assets":  "When off, the stock points are left out of every fund's chart and of the PNGs to download. The results do not change.",
+        "label_show_bench":  "Show {names}",
+        "help_show_bench":   "Turn off to leave {names} out of both cumulative return charts and of the PNGs to download. The tables and the results do not change.",
         "desc_frontier": (
             "X-axis = risk (volatility), Y-axis = expected return. "
             "Yellow ■ = optimal portfolio. Red dots = assets that experienced large drawdowns."

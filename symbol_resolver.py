@@ -146,10 +146,15 @@ def _take_turn() -> None:
         _last_ask[0] = time.monotonic()
 
 
+class NoAnswerError(Exception):
+    """Yahoo did not answer a search (which does not mean that there is no such stock)."""
+
+
+# The three lookups below raise when Yahoo does not answer: an exception is not kept in the
+# cache, so the next try asks again instead of repeating "not found" for 5 minutes.
 @st.cache_data(ttl=300, show_spinner=False)
 def _yahoo_search_cached(query: str, count: int = 20) -> list[dict]:
-    wait = 1.0
-    for attempt in range(3):
+    for wait in (1.0, 2.0, 0.0):   # up to three tries
         _take_turn()
         try:
             r = requests.get(
@@ -158,13 +163,16 @@ def _yahoo_search_cached(query: str, count: int = 20) -> list[dict]:
                 headers=HEADERS,
                 timeout=6,
             )
-            if r.status_code == 429:
-                time.sleep(wait); wait *= 2; continue
             r.raise_for_status()
-            return r.json().get("quotes", [])
-        except requests.RequestException:
-            time.sleep(wait); wait *= 2
-    return []
+            return r.json().get("quotes") or []
+        except requests.RequestException as e:
+            error = e
+            time.sleep(wait)
+    raise NoAnswerError(f"{query}: {error}")
+
+
+def _log_no_answer(e: Exception) -> None:
+    print(f"[symbol_resolver] Yahoo から答えがない: {type(e).__name__} {e}", file=sys.stderr)
 
 
 # Yahoo search writes Fukuoka / Sapporo listings as "9942@F.T" / "2218@S.T", but their
@@ -178,7 +186,7 @@ def _extract_equities(quotes: list[dict]) -> list[dict]:
     for q in quotes:
         if q.get("quoteType") != "EQUITY":
             continue
-        sym  = q.get("symbol", "")
+        sym  = q.get("symbol") or ""
         exch = (q.get("exchange") or "").upper()
         m = _JP_REGIONAL_RE.match(sym.upper())
         if m:
@@ -242,14 +250,21 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
         return search_jp_names(query)
 
     prioritized: list[dict] = []
+    no_answer = False
 
     def _add(q: str) -> bool:
-        """Search q, merge results, return True if preferred-country hit found."""
-        nonlocal prioritized
-        extra = _score_candidates(
-            _extract_equities(_yahoo_search_cached(q, count)),
-            preferred_country,
-        )
+        """Search q, merge results, return True if preferred-country hit found.
+        Once Yahoo does not answer, the other spellings are not asked either."""
+        nonlocal prioritized, no_answer
+        if no_answer:
+            return False
+        try:
+            quotes = _yahoo_search_cached(q, count)
+        except NoAnswerError as e:
+            _log_no_answer(e)
+            no_answer = True
+            return False
+        extra = _score_candidates(_extract_equities(quotes), preferred_country)
         prioritized = _merge(prioritized, extra)
         return any(c["country"] == preferred_country for c in prioritized)
 
@@ -281,14 +296,18 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
             if _add(candidate):
                 return prioritized[:8]
 
-    # 5. Yahoo Finance Japan HTML fallback（国際 API にない JP 株向け）
-    #    4 桁の日本株コードで preferred_country が JP なのに候補がない場合のみ実行
+    # 5. 上場企業の一覧（問い合わせなし）→ なければ Yahoo Finance Japan の HTML（国際 API にない JP 株向け）
+    #    preferred_country が JP なのに候補がない場合のみ実行。HTML は 4 桁の日本株コードだけ
     if preferred_country == "JP" and not any(c["country"] == "JP" for c in prioritized):
         jp_base = re.sub(r"\.[A-Za-z]+$", "", bare if bare != query else query)
-        if re.match(r"^\d{4}$", jp_base):
-            hit = _yahoo_jp_lookup(jp_base)
-            if hit:
-                prioritized = _merge(prioritized, [hit])
+        hit = tokyo_stock(jp_base)
+        if not hit and re.match(r"^\d{4}$", jp_base):
+            try:
+                hit = _yahoo_jp_lookup(jp_base)
+            except requests.RequestException as e:
+                _log_no_answer(e)
+        if hit:
+            prioritized = _merge(prioritized, [hit])
 
     # 6. 汎用フォールバック — yfinance 直接検索（全国対応）
     #    上記すべてで preferred_country の候補が見つからない場合に試みる
@@ -304,7 +323,11 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
             to_try.append(base6)
 
         for sym in to_try:
-            hit = _yf_direct_lookup(sym)
+            try:
+                hit = _yf_direct_lookup(sym)
+            except Exception as e:   # the next symbols would not get an answer either
+                _log_no_answer(e)
+                break
             if hit:
                 country = (_EXCH_TO_COUNTRY.get(hit["exchange"])
                            or _infer_country_from_symbol(sym) or "")
@@ -319,35 +342,32 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _yahoo_jp_lookup(code: str) -> dict | None:
-    """finance.yahoo.co.jp の HTML で JP 株を検証し候補 dict を返す。"""
+    """finance.yahoo.co.jp の HTML で JP 株を検証し候補 dict を返す（答えがなければ例外）。"""
     base   = re.sub(r"\.[A-Za-z]+$", "", code)
     ticker = f"{base}.T"
-    try:
-        r = requests.get(
-            f"https://finance.yahoo.co.jp/quote/{ticker}",
-            headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ja"},
-            timeout=8,
-        )
-        if r.status_code != 200:
-            return None
-        # 複数パターンで銘柄名を抽出（サイト側の形式変更に対応）
-        name = None
-        for pattern in [
-            r"<title>(.+?)【",           # 旧形式: "銘柄名【7817.T】..."
-            r"<title>(.+?)\s*[-|｜]",   # 新形式: "銘柄名 - Yahoo ファイナンス"
-            r"<title>(.+?)[\s（(]",      # 括弧形式
-        ]:
-            m = re.search(pattern, r.text)
-            if m and m.group(1).strip():
-                name = m.group(1).strip()
-                break
-        # 名前が取れなくても 200 が返れば ticker を候補として返す
-        if name is None:
-            name = ticker
-        return {"symbol": ticker, "name": name, "exchange": "JPX", "country": "JP", "score": 0}
-    except Exception as e:
-        print(f"[symbol_resolver] _yahoo_jp_lookup({ticker}) 失敗: {e}", file=sys.stderr)
+    r = requests.get(
+        f"https://finance.yahoo.co.jp/quote/{ticker}",
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "ja"},
+        timeout=8,
+    )
+    if r.status_code == 404:  # 銘柄がない
         return None
+    r.raise_for_status()
+    # 複数パターンで銘柄名を抽出（サイト側の形式変更に対応）
+    name = None
+    for pattern in [
+        r"<title>(.+?)【",           # 旧形式: "銘柄名【7817.T】..."
+        r"<title>(.+?)\s*[-|｜]",   # 新形式: "銘柄名 - Yahoo ファイナンス"
+        r"<title>(.+?)[\s（(]",      # 括弧形式
+    ]:
+        m = re.search(pattern, r.text)
+        if m and m.group(1).strip():
+            name = m.group(1).strip()
+            break
+    # 名前が取れなくても 200 が返れば ticker を候補として返す
+    if name is None:
+        name = ticker
+    return {"symbol": ticker, "name": name, "exchange": "JPX", "country": "JP", "score": 0}
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -401,18 +421,16 @@ def _yahoo_jp_fetch_monthly(ticker: str, start: str, end: str) -> "pd.Series":
 
 @st.cache_data(ttl=300, show_spinner=False)
 def _yf_direct_lookup(symbol: str) -> dict | None:
-    """Directly validate a ticker via yfinance when search API returns nothing."""
-    try:
-        # info alone has the price, name and exchange (fast_info is deprecated since yfinance 1.9)
-        info = yf.Ticker(symbol).get_info() or {}
-        if not info.get("regularMarketPrice"):   # missing for invalid tickers
-            return None
-        name = info.get("shortName") or info.get("longName") or symbol
-        exch = info.get("exchange") or ""
-        return {"symbol": symbol, "name": name,
-                "exchange": exch.upper(), "country": "", "score": 0}
-    except Exception:
+    """Directly validate a ticker via yfinance when search API returns nothing.
+    yfinance raises when Yahoo refuses or cannot be reached, not for an unknown ticker."""
+    # info alone has the price, name and exchange (fast_info is deprecated since yfinance 1.9)
+    info = yf.Ticker(symbol).get_info() or {}
+    if not info.get("regularMarketPrice"):   # missing for invalid tickers
         return None
+    name = info.get("shortName") or info.get("longName") or symbol
+    exch = info.get("exchange") or ""
+    return {"symbol": symbol, "name": name,
+            "exchange": exch.upper(), "country": "", "score": 0}
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -469,7 +487,11 @@ def best_match(query: str, preferred_country: str) -> dict | None:
         to_try.append(query.upper())
 
     for sym in to_try:
-        hit = _yf_direct_lookup(sym)
+        try:
+            hit = _yf_direct_lookup(sym)
+        except Exception as e:   # the next symbols would not get an answer either
+            _log_no_answer(e)
+            break
         if hit:
             # Infer country from symbol or exchange
             country = _EXCH_TO_COUNTRY.get(hit["exchange"]) \

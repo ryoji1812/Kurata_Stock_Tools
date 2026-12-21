@@ -558,8 +558,10 @@ const dispName=r=>r.name_ja||r.name||'';
 /* ── Tokeniser ────────────────────────────────────── */
 /* Japanese = hiragana / katakana / kanji (same ranges as edinet_codelist.has_japanese) */
 const JA=/[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ々]/;
+/* Full-width letters, digits and signs (７２０３．Ｔ) → half-width */
+const half=s=>s.replace(/[！-～]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0));
 function _tokCodes(s){
-  return s.split(/\s+/)
+  return half(s).split(/\s+/)
     .map(t=>t.replace(/^[^A-Za-z0-9\^]/,'')
              .replace(/[^A-Za-z0-9.\-\^]$/,'').toUpperCase())
     .filter(t=>t&&/^[A-Z0-9\^][A-Z0-9.\-\^]*$/.test(t));
@@ -568,7 +570,7 @@ function tok(raw){
   let s=raw.replace(/["'“”‘’「」]/g,' ');
   s=s.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   /* Company names may contain spaces -> split names only on line/list separators */
-  return s.split(/[\n,、。;|\t]+/)
+  return s.split(/[\n,，、。;；|｜\t]+/)
     .flatMap(p=>JA.test(p) ? [p.trim()] : _tokCodes(p))
     .filter(Boolean);
 }
@@ -716,7 +718,7 @@ function onReturn(row){
   if(row.sug.length>0){
     confirmRow(row, row.sug[row.hi>=0?row.hi:0]); return;
   }
-  const q=row.inp.trim().toUpperCase();
+  const q=half(row.inp).trim().toUpperCase();
   if(!q) return;
   clearTimeout(tmr['s'+row.id]);
   row.searching=true; render();
@@ -773,7 +775,7 @@ function onInp(row, val){
   _showSpinner(row); /* surgical: only spinner, no full re-render */
   deb('s'+row.id, ()=>{
     seq++;
-    ST.val({action:'search', query:val.trim().toUpperCase(), row_id:row.id, seq,
+    ST.val({action:'search', query:half(val).trim().toUpperCase(), row_id:row.id, seq,
             rows:rowsOut()});
   }, 300);
 }

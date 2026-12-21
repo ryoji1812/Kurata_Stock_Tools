@@ -125,8 +125,11 @@ def chart_weights(result: AnalysisResult, L: dict, fund_idx: int = 0) -> alt.Cha
 
 # ── 2. Cumulative return bar chart ────────────────────────────────────────────
 
-def chart_cum_bar(result: AnalysisResult, L: dict, custom_colors: dict | None = None) -> alt.Chart:
+def chart_cum_bar(result: AnalysisResult, L: dict, custom_colors: dict | None = None,
+                  show_bench: bool = True) -> alt.Chart:
     df = result.comparison_df[[L["col_portfolio"], L["col_cum_return"]]].copy()
+    if not show_bench:
+        df = df.head(len(result.funds))   # the table lists the funds first, then the indices
     df[L["col_cum_return"]] = (
         df[L["col_cum_return"]]
         .astype(str).str.replace("%", "", regex=False)
@@ -335,8 +338,10 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
 
 # ── 4. Cumulative return line chart ───────────────────────────────────────────
 
-def chart_cum_line(result: AnalysisResult, L: dict, custom_colors: dict | None = None) -> alt.Chart:
+def chart_cum_line(result: AnalysisResult, L: dict, custom_colors: dict | None = None,
+                   show_bench: bool = True) -> alt.Chart:
     rows: list[dict] = []
+    bench_tickers = result.bench_tickers if show_bench else []
 
     # All funds
     for fr in result.funds:
@@ -352,7 +357,7 @@ def chart_cum_line(result: AnalysisResult, L: dict, custom_colors: dict | None =
             })
 
     # Benchmarks
-    for sym in result.bench_tickers:
+    for sym in bench_tickers:
         label = result.benchmark_labels[sym]
         bseries = result.bench_returns[sym].dropna()
         if bseries.empty:
@@ -373,11 +378,11 @@ def chart_cum_line(result: AnalysisResult, L: dict, custom_colors: dict | None =
 
     # Assign per-series styles
     n_funds = len(result.funds)
-    n_bench = len(result.bench_tickers)
+    n_bench = len(bench_tickers)
     fc, fd, bc, bd, fw, bw = _resolve_multi(n_funds, n_bench, custom_colors)
 
     fund_names  = [fr.fund_name for fr in result.funds]
-    bench_names = [result.benchmark_labels[s] for s in result.bench_tickers]
+    bench_names = [result.benchmark_labels[s] for s in bench_tickers]
     all_series  = fund_names + bench_names
     colors      = fc + bc
     widths      = fw + bw
