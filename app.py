@@ -5,6 +5,7 @@ Run:  streamlit run app.py
 from __future__ import annotations
 import gc
 import json
+import re
 import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -77,6 +78,11 @@ _EXTRA = {
 
 def _T(k): return get_text(k, st.session_state.get("lang","JP"))
 def _labels(lang): return {**_L.get(lang,_L["JP"]), **_EXTRA.get(lang,_EXTRA["JP"])}
+
+
+def _clean_name(name: str) -> str:
+    """A fund or company name without invisible control characters (Excel refuses them)."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\ufffe\uffff]", " ", name).strip()
 
 
 # ── Fund helpers ──────────────────────────────────────────────────────────────
@@ -669,7 +675,7 @@ def _fund_tabs():
                     key=_fname_key,
                 )
             # Always keep fund dict in sync (labels don't use this value)
-            fund["name"] = st.session_state.get(_fname_key, fund["name"])
+            fund["name"] = _clean_name(st.session_state.get(_fname_key, fund["name"]))
 
             # How the weights are decided (per fund): checked = specified, else optimized
             w_key = f"weight_fixed_{fid}"
@@ -872,7 +878,7 @@ def _analyse():
             continue
         cdf = pd.DataFrame([
             # same name as the fund table shows: the Japanese name when there is one
-            dict(input=r["symbol"], symbol=r["symbol"], name=r.get("name_ja") or r.get("name", ""),
+            dict(input=r["symbol"], symbol=r["symbol"], name=_clean_name(r.get("name_ja") or r.get("name") or ""),
                  exchange=r.get("exchange", ""), country=r.get("country", ""))
             for r in confirmed
         ])
@@ -909,11 +915,7 @@ def _analyse():
         res._files = {"analysis_results.xlsx": build_analysis_xlsx(res, L),
                       "resolved_symbols.xlsx": build_resolved_xlsx(res),
                       "output.json": build_output_json(res, L)}
-        cc = _get_custom_colors()
-        chart_bytes = {
-            "cumulative_return_summary.png":    cm.mpl_cum_bar(res, L, custom=cc),
-            "cumulative_return_timeseries.png": cm.mpl_cum_line(res, L, custom=cc),
-        }
+        chart_bytes = _cum_pngs(res, L)
         # Per-fund efficient frontier charts (not for optimized funds under a min-weight
         # constraint: the curve is unconstrained, so it would not match the ★)
         for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
@@ -925,6 +927,7 @@ def _analyse():
         st.session_state.chart_bytes = chart_bytes
         st.session_state["_chart_lang"] = st.session_state.lang
         st.session_state["_ef_png_assets"] = st.session_state.get("ef_show_assets", True)
+        st.session_state["_png_bench"] = st.session_state.get("show_bench", True)
         _autosave(res, chart_bytes)
     except NoPriceDataError:
         st.session_state["_run_error"] = _T("err_no_price_data")
@@ -945,6 +948,38 @@ _NOTE_MIN_GAP = 3   # months: a shorter common window than this is just data noi
 
 
 _JA_BENCH = {"Nikkei 225": "日経225"}   # index names as the Japanese notes write them
+
+
+def _bench_text(res, symbols) -> str:
+    """The names of the indices as one text: "日経225・TOPIX"."""
+    names = [res.benchmark_labels[s] for s in symbols]
+    if st.session_state.lang == "JP":
+        names = [_JA_BENCH.get(n, n) for n in names]
+    return _T("data_note_sep").join(names)
+
+
+def _cum_pngs(res, L) -> dict[str, bytes]:
+    """The two cumulative return charts to download, with the indices or without them."""
+    opts = dict(custom=_get_custom_colors(), show_bench=st.session_state.get("show_bench", True))
+    return {"cumulative_return_summary.png":    cm.mpl_cum_bar(res, L, **opts),
+            "cumulative_return_timeseries.png": cm.mpl_cum_line(res, L, **opts)}
+
+
+def _bench_toggle(res, L) -> bool:
+    """One switch for the indices in both cumulative return charts (screen and PNG)."""
+    if not res.bench_tickers:
+        return True   # no index in the results: nothing to switch
+    st.session_state.setdefault("show_bench", True)
+    names = _bench_text(res, res.bench_tickers)
+    with st.container(horizontal_alignment="right"):
+        show = st.toggle(_T("label_show_bench").format(names=names), key="show_bench",
+                         help=_T("help_show_bench").format(names=names))
+    st.space(12)   # room for the buttons that Streamlit shows over a chart under the mouse
+    if st.session_state.get("_png_bench", True) != show:
+        st.session_state.chart_bytes.update(_cum_pngs(res, L))
+        st.session_state["_png_bench"] = show
+        res._zip = None   # made again at the end of the page
+    return show
 
 
 def _late_note(res, fr) -> str | None:
@@ -968,9 +1003,7 @@ def _late_note(res, fr) -> str | None:
     shown  = sorted((t for t, n in months.items() if n <= period - _NOTE_MIN_GAP),
                     key=lambda t: months[t])[:5]
     names  = dict(zip(fr.confirmed_df["symbol"], fr.confirmed_df.get("name", fr.confirmed_df["symbol"])))
-    bench_names = _T("data_note_sep").join(
-        _JA_BENCH.get(res.benchmark_labels[s], res.benchmark_labels[s]) if jp else res.benchmark_labels[s]
-        for s, _ in benches)
+    bench_names = _bench_text(res, [s for s, _ in benches])
     zero = getattr(fr, "risk_zero_filled", False)
     # the weights' own line only when they were optimized on the months all stocks share
     w_start = getattr(fr, "risk_start", "")
@@ -1193,7 +1226,8 @@ def _results():
     cc = _get_custom_colors()
 
     st.divider(); _sec("section_cum_bar", "desc_cum_bar")
-    try: st.altair_chart(ca.chart_cum_bar(res, L, custom_colors=cc), width="stretch")
+    show_bench = _bench_toggle(res, L)
+    try: st.altair_chart(ca.chart_cum_bar(res, L, custom_colors=cc, show_bench=show_bench), width="stretch")
     except Exception as e: st.warning(str(e))
     _dl("cumulative_return_summary.png")
 
@@ -1257,7 +1291,7 @@ def _results():
                 _frontier(fi, png)
 
     st.divider(); _sec("section_cum_line", "desc_cum_line")
-    try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc), width="stretch")
+    try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc, show_bench=show_bench), width="stretch")
     except Exception as e: st.warning(str(e))
     _dl("cumulative_return_timeseries.png")
 
@@ -1324,7 +1358,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.33"
+APP_VERSION = "v3.34"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1333,7 +1367,8 @@ COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
 # page is opened, so a copy is kept under "_kept" and written back on return.
 _KEEP_PREFIX = ("lang_sel", "sd_cal", "ed_cal", "rfr", "mw", "ctry", "mdd", "mon",
                 "fund_name_", "weight_fixed_", "_cp_fund_", "_sel_fund_style_",
-                "_cp_bench_", "_sel_bench_style_", "ef_show_assets")
+                "_cp_bench_", "_sel_bench_style_", "ef_show_assets", "show_bench")
+_SWITCHES = ("ef_show_assets", "show_bench")   # in the results: not drawn in every run
 
 
 def _save_widget_state():
@@ -1344,16 +1379,20 @@ def _save_widget_state():
 def _restore_widget_state() -> bool:
     """Write back the values deleted while another page was open. Returns True when
     something was restored: the caller reruns once, so the widgets are drawn from
-    plain values (no "set via Session State API" warning)."""
+    plain values (no "set via Session State API" warning).
+    While this page stays open only the switches can go (nothing to switch in the
+    results). They are written back without a rerun: it would lose the press of a
+    button that started this run."""
+    came_back = "sd_cal" not in st.session_state   # the start date is drawn in every run
     restored = False
     fids = {f["id"] for f in (st.session_state.get("funds") or [])}
     for k, v in st.session_state.get("_kept", {}).items():
         fid = k.rsplit("_", 1)[-1]
         if k.startswith(("fund_name_", "weight_fixed_", "_cp_fund_", "_sel_fund_style_")) and fid not in fids:
             continue   # a deleted fund
-        if k not in st.session_state:
+        if k not in st.session_state and (came_back or k in _SWITCHES):
             st.session_state[k] = v
-            restored = True
+            restored = came_back
     return restored
 
 
@@ -1555,6 +1594,11 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.34", ["「日経225・TOPIX を表示」の切り替えを追加（オフにすると、累積リターンの2つのグラフから消える）",
+               "最小投資比率や言語などを変えた後に、ボタンを1回押しても反応しないことがある不具合を修正",
+               "全角で入力した証券コード（７２０３）も読み取れるようにした",
+               "Yahoo Finance の検索が一時的に失敗すると、その後5分間「見つかりません」と表示される不具合を修正",
+               "ファンド名に記号を使っても、Excel に入力どおり表示されるようにした"]),
     ("v3.33", ["前回の更新（v3.32）が原因で、上場廃止になった銘柄が警告なしで計算に入ることがある不具合を、緊急で修正",
                "分析、銘柄の貼り付け、ページの切り替えなどにかかる時間を短くした（計算結果は変わらない）",
                "何人かが同時に使うと、ダウンロードした PNG の余白や大きさが変わることがある不具合を修正"]),
@@ -1633,6 +1677,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.34": "2026/12/21",
     "v3.33": "2026/12/21",
     "v3.32": "2026/12/20",
     "v3.31": "2026/12/18", "v3.30": "2026/12/18", "v3.29": "2026/12/16", "v3.28": "2026/12/14",

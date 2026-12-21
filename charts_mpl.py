@@ -77,8 +77,11 @@ def _to_bytes(fig: plt.Figure) -> bytes:
 
 # ── 1. Cumulative return bar ──────────────────────────────────────────────────
 
-def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None) -> bytes:
+def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None,
+                show_bench: bool = True) -> bytes:
     df = result.comparison_df[[L["col_portfolio"], L["col_cum_return"]]].copy()
+    if not show_bench:
+        df = df.head(len(result.funds))   # the table lists the funds first, then the indices
     df[L["col_cum_return"]] = (
         df[L["col_cum_return"]].astype(str)
         .str.replace("%", "", regex=False).astype(float)
@@ -104,7 +107,7 @@ def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None) -> 
 
     fig, ax = plt.subplots(figsize=(FIG_W, FIG_H))
     bars = ax.bar(range(len(labels_list)), values, color=colors, alpha=BAR_ALPHA)
-    ax.set_title(L["cum_bar_title"], fontsize=14)
+    ax.set_title(L["cum_bar_title" if show_bench else "section_cum_bar"], fontsize=14)
     ax.set_ylabel(L["cum_bar_ylabel"], fontsize=11)
     ax.set_xticks(range(len(labels_list)))
     ax.set_xticklabels(labels_list, rotation=30, ha="right", fontsize=10)
@@ -206,9 +209,11 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
 
 # ── 3. Cumulative return line ─────────────────────────────────────────────────
 
-def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None) -> bytes:
+def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None,
+                 show_bench: bool = True) -> bytes:
     n_funds = len(result.funds)
-    n_bench = len(result.bench_tickers)
+    bench_tickers = result.bench_tickers if show_bench else []
+    n_bench = len(bench_tickers)
     fc, fls, bc, bls = _resolve_multi(n_funds, n_bench, custom)
 
     fig, ax = plt.subplots(figsize=(FIG_W, FIG_H))
@@ -222,7 +227,7 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None) ->
                 label=fr.fund_name, color=fc[fi], linewidth=2.5, linestyle=fls[fi])
 
     # Benchmarks
-    for i, sym in enumerate(result.bench_tickers):
+    for i, sym in enumerate(bench_tickers):
         label   = result.benchmark_labels[sym]
         bseries = result.bench_returns[sym].dropna()
         if bseries.empty:

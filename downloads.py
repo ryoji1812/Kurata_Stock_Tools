@@ -46,6 +46,16 @@ def frontier_png_names(result: AnalysisResult) -> list[str]:
     return [f"efficient_frontier_{s}.png" for s in stems]
 
 
+def _no_formulas(wb: openpyxl.Workbook) -> None:
+    """The files hold no formula of their own, so a text that starts with "=" is a name that
+    somebody typed: keep it as text (openpyxl would make a formula that Excel runs)."""
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type, cell.quotePrefix = "s", True
+
+
 def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
     """Build analysis_results.xlsx and return bytes."""
     wb   = openpyxl.Workbook()
@@ -114,6 +124,7 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
             for ri in range(_comp_data_start, _comp_data_start + len(result.comparison_df)):
                 ws_perf.cell(row=ri, column=ci).number_format = fmt
 
+    _no_formulas(wb)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -133,6 +144,7 @@ def build_resolved_xlsx(result: AnalysisResult) -> bytes:
         else:
             # Legacy: result is a DataFrame
             result.to_excel(writer, sheet_name="resolved_symbols", index=False)
+        _no_formulas(writer.book)
     buf.seek(0)
     return buf.read()
 
