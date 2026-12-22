@@ -7,7 +7,7 @@ import gc
 import json
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -171,7 +171,8 @@ def _ensure_fund_ids(funds: list[dict]) -> None:
 
 def _init():
     today = datetime.now(JST).date()
-    _sd_default = today - timedelta(days=5 * 365)
+    # exactly 5 years with both days counted, e.g. 2021/12/23 - 2026/12/22
+    _sd_default = (pd.Timestamp(today) - pd.DateOffset(years=5) + pd.Timedelta(days=1)).date()
     for k, v in dict(
         lang="JP", portfolio_name="MyPortfolio",
         start_date=_sd_default, end_date=today,
@@ -947,6 +948,12 @@ def _dl(f):
 _NOTE_MIN_GAP = 3   # months: a shorter common window than this is just data noise
 
 
+def _period_months(res) -> int:
+    """Months in the analysis period: 60 for 5 years."""
+    first = getattr(res, "first_month", "") or pd.Timestamp(res.start_date).replace(day=1)
+    return int((res.prices.index >= pd.Timestamp(first)).sum())
+
+
 _JA_BENCH = {"Nikkei 225": "日経225"}   # index names as the Japanese notes write them
 
 
@@ -997,8 +1004,7 @@ def _late_note(res, fr) -> str | None:
         return None
     jp  = st.session_state.lang == "JP"
     day = lambda p: f"{p.year}/{p.month:02d}/01"
-    # analysis period, counted like the stocks' months (monthly prices from the start month)
-    period = int((res.prices.index >= pd.Timestamp(res.start_date).replace(day=1)).sum())
+    period = _period_months(res)
     months = getattr(fr, "data_months", None) or {}
     shown  = sorted((t for t, n in months.items() if n <= period - _NOTE_MIN_GAP),
                     key=lambda t: months[t])[:5]
@@ -1117,7 +1123,7 @@ def _result_notes(res):
     for name in getattr(res, "dropped_funds", []):
         st.warning(_T("note_dropped_fund").format(fund=name))
     # too few months for meaningful results
-    n_months = int((res.prices.index >= pd.Timestamp(res.start_date).replace(day=1)).sum())
+    n_months = _period_months(res)
     if n_months < 12:
         st.warning(_T("note_short_period").format(n=n_months))
     # a minimum weight above 100 / number of assets leaves only equal weights
@@ -1370,7 +1376,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.35"
+APP_VERSION = "v3.36"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1606,6 +1612,9 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.36", ["分析に使うデータを、5年ならちょうど60か月になるように調整（以前は61か月。同じ期間でも、結果が少し変わることがあります）",
+               "累積リターン推移のグラフ（PNG）の横軸の日付を、分析期間に合わせて見やすく調整",
+               "累積リターン推移と効率的フロンティアのグラフ（PNG）の余白を調整"]),
     ("v3.35", ["入力欄と投資比率の表の下に、銘柄数を表示（結果では、10〜20銘柄から外れると赤字）",
                "ダウンロードする Excel を見やすく作り直した",
                "Excel に、無リスク金利と最小投資比率、計算に使った期間、投資する銘柄数、計算から除いた銘柄などの注意を追加"]),
@@ -1692,6 +1701,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.36": "2026/12/22",
     "v3.35": "2026/12/22",
     "v3.34": "2026/12/21",
     "v3.33": "2026/12/21",
