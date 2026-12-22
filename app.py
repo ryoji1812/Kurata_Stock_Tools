@@ -6,8 +6,10 @@ from __future__ import annotations
 import gc
 import json
 import re
+import threading
 import uuid
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -47,6 +49,11 @@ st.markdown("""<style>
 @media (max-width: 640px) {
     [role="tabpanel"] { padding: 1rem 0 !important; }
     .st-key-period_body { padding: 0; }
+}
+/* While the new files are being made (the ZIP button is grey), parts of the previous results can
+   still be on the page, but not their download buttons: they would give the old files */
+body:has(.st-key-dl_zip_wait[data-stale="false"]) [data-stale="true"] [data-testid="stDownloadButton"] {
+    display: none;
 }
 </style>""", unsafe_allow_html=True)
 
@@ -854,17 +861,89 @@ def _run_button():
     return st.button(_T("btn_run"), type="primary", disabled=blocked, key="run")
 
 
-def _autosave(res, chart_bytes: dict) -> None:
-    """分析結果を ./portfolios/<name>_<timestamp>/ に自動保存する（zip 以外）。"""
-    ts      = res.timestamp.replace("-", ".").replace(" ", "_").replace(":", ".")
-    out_dir = Path("portfolios") / f"{res.portfolio_name}_{ts}"
+def _result_name(res) -> str:
+    """<name>_<timestamp>: the folder and the ZIP file of a result."""
+    ts = res.timestamp.replace("-", ".").replace(" ", "_").replace(":", ".")
+    return f"{res.portfolio_name}_{ts}"
+
+
+def _autosave(res, files: dict) -> Path:
+    """分析結果のファイルを ./portfolios/<name>_<timestamp>/ に自動保存する（zip 以外）。"""
+    out_dir = Path("portfolios") / _result_name(res)
     out_dir.mkdir(parents=True, exist_ok=True)
-    for fname, data in res._files.items():
+    for fname, data in files.items():
         (out_dir / fname).write_bytes(data)
-    for fname, data in chart_bytes.items():
-        if data:
-            (out_dir / fname).write_bytes(data)
-    upload_to_drive_async(out_dir)
+    return out_dir
+
+
+# ── PNG files and ZIP ─────────────────────────────────────────────────────────
+# Nobody waits for them to see the results: they are made after the results are on the page, at
+# the end of the same page run (_finish_files). Until then their download buttons are grey.
+# They are in st.session_state.chart_bytes; the options they are drawn with are in "_png_opts".
+
+_CUM_PNGS = ("cumulative_return_summary.png", "cumulative_return_timeseries.png")
+_ZIP      = "zip"
+_waiting  = {}   # file still to be made → place of its button (this page run only)
+
+
+def _png_jobs(res) -> dict:
+    """The PNG files of a result in the order of the ZIP, each with the function that makes it."""
+    L, opts   = _L[st.session_state["_chart_lang"]], st.session_state["_png_opts"]
+    cum       = dict(custom=opts["custom"], show_bench=opts["show_bench"])
+    bar, line = _CUM_PNGS
+    jobs = {bar:  partial(cm.mpl_cum_bar,  res, L, **cum),
+            line: partial(cm.mpl_cum_line, res, L, **cum)}
+    for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
+        # not for optimized funds under a min-weight constraint: the curve is unconstrained, so it
+        # would not match the ★
+        if _frontier_shown(res, fr):
+            jobs[png] = partial(cm.mpl_efficient_frontier, res, L, fund_idx=fi,
+                                show_assets=opts["show_assets"])
+    return jobs
+
+
+def _redo_pngs(names, **opts) -> None:
+    """Have these PNG files (and the ZIP) made again with other options. New dicts instead of
+    changes in the old ones: a run that was cut off may still be drawing, and what it writes
+    into the old dict is not used any more."""
+    st.session_state["_png_opts"] = {**st.session_state["_png_opts"], **opts}
+    st.session_state.chart_bytes  = {f: d for f, d in st.session_state.chart_bytes.items()
+                                     if f not in names and f != _ZIP}
+
+
+def _dl(f, place=st):
+    """Download button of a PNG file or of the ZIP, grey while the file is still to be made."""
+    label = _T("btn_download_all" if f == _ZIP else "btn_download_png")
+    data  = st.session_state.chart_bytes.get(f)
+    if data is None:
+        _waiting[f] = st.empty()
+        _waiting[f].button(label, key=f"dl_{f}_wait", disabled=True)
+    elif f == _ZIP:
+        place.download_button(label, data, f"{_result_name(st.session_state.analysis_result)}.zip",
+                              "application/zip", key="zip", on_click="ignore")
+    else:
+        place.download_button(label, data, f, "image/png", key=f"dl_{f}", on_click="ignore")
+
+
+def _finish_files() -> None:
+    """At the end of the page: make the files whose buttons are still grey, from top to bottom,
+    and switch the buttons on. If this run is cut off (another click), the next one goes on."""
+    if not _waiting:
+        return
+    res, files = st.session_state.analysis_result, st.session_state.chart_bytes
+    jobs = _png_jobs(res)
+    for f, place in _waiting.items():
+        if f != _ZIP:
+            files[f] = jobs[f]()
+        else:   # the last button of the page: all PNG files are there
+            pngs = {png: files[png] for png in jobs}
+            files[f] = build_zip(xlsx_bytes=res._files["analysis_results.xlsx"],
+                                 resolved_bytes=res._files["resolved_symbols.xlsx"],
+                                 json_bytes=res._files["output.json"], chart_bytes=pngs)
+            if not res._all_saved.is_set():
+                _autosave(res, pngs)
+                res._all_saved.set()
+        _dl(f, place)
 
 
 def _analyse():
@@ -913,23 +992,20 @@ def _analyse():
         _p(_T("step_done"))
         # Files made once here, not on every page run. They belong to the result, and the result
         # is stored only when all are ready: a run that is cut off cannot mix old and new.
+        # The PNG files and the ZIP follow when the results are on the page (_finish_files).
         res._files = {"analysis_results.xlsx": build_analysis_xlsx(res, L),
                       "resolved_symbols.xlsx": build_resolved_xlsx(res),
                       "output.json": build_output_json(res, L)}
-        chart_bytes = _cum_pngs(res, L)
-        # Per-fund efficient frontier charts (not for optimized funds under a min-weight
-        # constraint: the curve is unconstrained, so it would not match the ★)
-        for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
-            if not _frontier_shown(res, fr):
-                continue
-            chart_bytes[png] = cm.mpl_efficient_frontier(
-                res, L, fund_idx=fi, show_assets=st.session_state.get("ef_show_assets", True))
+        res._uid       = uuid.uuid4().hex    # tells its kept charts from those of other results
+        res._all_saved = threading.Event()   # set when its PNG files are in ./portfolios too
+        st.session_state.chart_bytes = {}
+        st.session_state["_png_opts"] = dict(
+            custom=_get_custom_colors(),
+            show_bench=st.session_state.get("show_bench", True),
+            show_assets=st.session_state.get("ef_show_assets", True))
         st.session_state.analysis_result = res
-        st.session_state.chart_bytes = chart_bytes
         st.session_state["_chart_lang"] = st.session_state.lang
-        st.session_state["_ef_png_assets"] = st.session_state.get("ef_show_assets", True)
-        st.session_state["_png_bench"] = st.session_state.get("show_bench", True)
-        _autosave(res, chart_bytes)
+        upload_to_drive_async(_autosave(res, res._files), res._all_saved)
     except NoPriceDataError:
         st.session_state["_run_error"] = _T("err_no_price_data")
     except PricesRefusedError:
@@ -941,9 +1017,19 @@ def _analyse():
 
 
 def _sec(t, d): st.subheader(_T(t)); st.markdown(_T(d))
-def _dl(f):
-    d = st.session_state.chart_bytes.get(f, b"")
-    if d: st.download_button(_T("btn_download_png"), d, f, "image/png", key=f"dl_{f}", on_click="ignore")
+
+
+@st.cache_data(scope="session", max_entries=64, show_spinner=False)
+def _keep_chart(name, uid, _res, _lang, **opts) -> None:
+    st.altair_chart(getattr(ca, name)(_res, _lang, **opts), width="stretch")
+
+
+def _chart(name, res, L, **opts) -> None:
+    """A chart of the results (charts_altair). Built once for each result and options: when it is
+    needed again (another setting was changed, ...), Streamlit sends the kept one."""
+    try: _keep_chart(name, res._uid, res, L, **opts)
+    except Exception as e: st.warning(str(e))
+
 
 _NOTE_MIN_GAP = 3   # months: a shorter common window than this is just data noise
 
@@ -965,14 +1051,7 @@ def _bench_text(res, symbols) -> str:
     return _T("data_note_sep").join(names)
 
 
-def _cum_pngs(res, L) -> dict[str, bytes]:
-    """The two cumulative return charts to download, with the indices or without them."""
-    opts = dict(custom=_get_custom_colors(), show_bench=st.session_state.get("show_bench", True))
-    return {"cumulative_return_summary.png":    cm.mpl_cum_bar(res, L, **opts),
-            "cumulative_return_timeseries.png": cm.mpl_cum_line(res, L, **opts)}
-
-
-def _bench_toggle(res, L) -> bool:
+def _bench_toggle(res) -> bool:
     """One switch for the indices in both cumulative return charts (screen and PNG)."""
     if not res.bench_tickers:
         return True   # no index in the results: nothing to switch
@@ -982,10 +1061,8 @@ def _bench_toggle(res, L) -> bool:
         show = st.toggle(_T("label_show_bench").format(names=names), key="show_bench",
                          help=_T("help_show_bench").format(names=names))
     st.space(12)   # room for the buttons that Streamlit shows over a chart under the mouse
-    if st.session_state.get("_png_bench", True) != show:
-        st.session_state.chart_bytes.update(_cum_pngs(res, L))
-        st.session_state["_png_bench"] = show
-        res._zip = None   # made again at the end of the page
+    if st.session_state["_png_opts"]["show_bench"] != show:
+        _redo_pngs(_CUM_PNGS, show_bench=show, custom=_get_custom_colors())
     return show
 
 
@@ -1166,7 +1243,7 @@ def _invest_count(fr) -> None:
 
 def _results():
     res = st.session_state.analysis_result
-    if res is None: return
+    if not hasattr(res, "_uid"): return   # nothing analysed yet (or before an update of the app)
     if st.session_state.get("_chart_lang", st.session_state.lang) != st.session_state.lang:
         # tables and charts use the column names of the analysis language
         st.divider()
@@ -1189,8 +1266,7 @@ def _results():
             st.dataframe(res.funds[0].weights_df, width="stretch", hide_index=True)
             _invest_count(res.funds[0])
         with c2:
-            try: st.altair_chart(ca.chart_weights(res, L, fund_idx=0), width="stretch")
-            except Exception as e: st.warning(str(e))
+            _chart("chart_weights", res, L, fund_idx=0)
     else:
         # Multiple funds: tabbed view ((最適化)/(指定) only when the modes differ in use)
         fund_tabs = st.tabs([fr.fund_name + (_T("tag_fixed" if getattr(fr, "fixed_weights", False)
@@ -1203,8 +1279,7 @@ def _results():
                     st.dataframe(res.funds[fi].weights_df, width="stretch", hide_index=True)
                     _invest_count(res.funds[fi])
                 with c2:
-                    try: st.altair_chart(ca.chart_weights(res, L, fund_idx=fi), width="stretch")
-                    except Exception as e: st.warning(str(e))
+                    _chart("chart_weights", res, L, fund_idx=fi)
 
     st.divider(); _sec("section_performance", "desc_performance")
     _pct = st.column_config.NumberColumn(format="percent")
@@ -1244,10 +1319,9 @@ def _results():
     cc = _get_custom_colors()
 
     st.divider(); _sec("section_cum_bar", "desc_cum_bar")
-    show_bench = _bench_toggle(res, L)
-    try: st.altair_chart(ca.chart_cum_bar(res, L, custom_colors=cc, show_bench=show_bench), width="stretch")
-    except Exception as e: st.warning(str(e))
-    _dl("cumulative_return_summary.png")
+    show_bench = _bench_toggle(res)
+    _chart("chart_cum_bar", res, L, custom_colors=cc, show_bench=show_bench)
+    _dl(_CUM_PNGS[0])
 
     # ── Efficient frontier (per-fund) ─────────────────────────────────────
     st.divider()
@@ -1256,9 +1330,7 @@ def _results():
     def _frontier(fi, png):
         if not _frontier_shown(res, res.funds[fi]):
             st.markdown(hidden_msg); return
-        try: st.altair_chart(ca.chart_efficient_frontier(res, L, fund_idx=fi, show_assets=show_assets),
-                             width="stretch")
-        except Exception as e: st.warning(str(e))
+        _chart("chart_efficient_frontier", res, L, fund_idx=fi, show_assets=show_assets)
         if getattr(res.funds[fi], "fixed_weights", False):
             st.caption(_T("desc_frontier_fixed"))
         _dl(png)
@@ -1282,15 +1354,8 @@ def _results():
         @media (max-width: 640px) {{ .st-key-ef_show_assets {{ margin-bottom: 0 !important; }} }}
         </style>""", unsafe_allow_html=True)
         show = st.toggle(_T("label_show_assets"), key="ef_show_assets", help=_T("help_show_assets"))
-        if st.session_state.get("_ef_png_assets", True) != show:
-            # redraw the PNGs (in the language of the analysis, like the other PNGs)
-            Lc = _L[st.session_state.get("_chart_lang", st.session_state.lang)]
-            for fi, (fr, png) in enumerate(zip(res.funds, frontier_png_names(res))):
-                if png in st.session_state.chart_bytes:
-                    st.session_state.chart_bytes[png] = cm.mpl_efficient_frontier(
-                        res, Lc, fund_idx=fi, show_assets=show)
-            st.session_state["_ef_png_assets"] = show
-            res._zip = None   # made again below
+        if st.session_state["_png_opts"]["show_assets"] != show:
+            _redo_pngs(frontier_png_names(res), show_assets=show)
         return show
 
     if not any(_frontier_shown(res, fr) for fr in res.funds):
@@ -1309,20 +1374,12 @@ def _results():
                 _frontier(fi, png)
 
     st.divider(); _sec("section_cum_line", "desc_cum_line")
-    try: st.altair_chart(ca.chart_cum_line(res, L, custom_colors=cc, show_bench=show_bench), width="stretch")
-    except Exception as e: st.warning(str(e))
-    _dl("cumulative_return_timeseries.png")
+    _chart("chart_cum_line", res, L, custom_colors=cc, show_bench=show_bench)
+    _dl(_CUM_PNGS[1])
 
     st.divider(); st.subheader(_T("btn_download_all"))
-    zip_b = getattr(res, "_zip", None)
-    if not zip_b:
-        zip_b = res._zip = build_zip(xlsx_bytes=xlsx_b, resolved_bytes=res_b,
-                                     json_bytes=json_b, chart_bytes=st.session_state.chart_bytes)
-    _ts = res.timestamp.replace("-", ".").replace(" ", "_").replace(":", ".")
-    _zip_name = f"{res.portfolio_name}_{_ts}.zip"
     cz, cj, cr = st.columns(3)
-    cz.download_button(_T("btn_download_all"), zip_b,
-        _zip_name, "application/zip", key="zip", on_click="ignore")
+    with cz: _dl(_ZIP)
     cj.download_button(_T("download_json"), json_b, "output.json",
         "application/json", key="json_dl", on_click="ignore")
     cr.download_button(_T("download_resolved"), res_b, "resolved_symbols.xlsx",
@@ -1376,7 +1433,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.36"
+APP_VERSION = "v3.37"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1421,6 +1478,7 @@ def _analysis_page():
     main()
     _save_widget_state()   # after deletions etc. in this run
     st.caption(f"{APP_VERSION}　{COPYRIGHT}")
+    _finish_files()   # last: everything else is on the page already
 
 
 def _page_title(text):
@@ -1612,6 +1670,9 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.37", ["分析の結果と、その後の設定変更の表示を速くした（計算結果は変わらない）",
+               "PNG と ZIP のダウンロードボタンは、結果が表示された少し後に押せるようになる",
+               "何人かが同時に使うと、ダウンロードした PNG の大きさや文字が乱れることがある不具合を修正（v3.33 の修正で残っていた分）"]),
     ("v3.36", ["分析期間の月数の数え方を調整（結果が少し変わることがあります）",
                "累積リターン推移のグラフ（PNG）の横軸の日付を、分析期間に合わせて見やすく調整",
                "累積リターン推移と効率的フロンティアのグラフ（PNG）の余白を調整"]),
@@ -1701,6 +1762,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.37": "2026/12/23",
     "v3.36": "2026/12/22",
     "v3.35": "2026/12/22",
     "v3.34": "2026/12/21",

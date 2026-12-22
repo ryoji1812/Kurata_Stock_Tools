@@ -19,6 +19,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
+_MAX_WAIT = 60   # 秒
+
+
 def _now() -> str:
     return datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -71,7 +74,8 @@ def _upload_file(service, path: Path, parent_id: str) -> None:
     ).execute()
 
 
-def _do_upload(local_dir: Path, parent_folder_id: str) -> None:
+def _do_upload(local_dir: Path, parent_folder_id: str, all_saved: threading.Event) -> None:
+    all_saved.wait(_MAX_WAIT)
     service = _build_service()
     if service is None:
         return
@@ -96,8 +100,11 @@ def _do_upload(local_dir: Path, parent_folder_id: str) -> None:
                 print(f"[cloud_backup] {_now()} ロールバック失敗: {re}", file=sys.stderr)
 
 
-def upload_to_drive_async(local_dir: Path) -> None:
+def upload_to_drive_async(local_dir: Path, all_saved: threading.Event) -> None:
     """local_dir を Google Drive にバックアップする（非同期・失敗しても無視）。
+
+    all_saved: 後から保存される PNG も local_dir にそろったという合図。来ないとき（ページが
+    閉じられたときなど）は _MAX_WAIT 秒だけ待ち、そのときにあるファイルを送る。
 
     Streamlit Secrets に以下が設定されていない場合は即時リターン:
       - gdrive_folder_id      : バックアップ先フォルダの Drive ID
@@ -117,6 +124,6 @@ def upload_to_drive_async(local_dir: Path) -> None:
 
     threading.Thread(
         target=_do_upload,
-        args=(local_dir, parent_id),
+        args=(local_dir, parent_id, all_saved),
         daemon=False,
     ).start()
