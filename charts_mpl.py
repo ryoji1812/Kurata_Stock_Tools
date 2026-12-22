@@ -11,7 +11,7 @@ import io
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure
 import matplotlib_fontja  # noqa: F401 — enables Japanese fonts
 
 import numpy as np
@@ -68,10 +68,17 @@ def _resolve(n_bench: int, custom: dict | None = None):
     )
 
 
-def _to_bytes(fig: plt.Figure) -> bytes:
+def _new_figure(width: float, height: float):
+    """A figure of its own and its axes. Not made with pyplot: everybody on the server shares
+    pyplot's figures, and Streamlit closes all of them whenever anybody's page run ends, even
+    one that is being drawn at that moment (its size and labels come out wrong)."""
+    fig = Figure(figsize=(width, height))
+    return fig, fig.subplots()
+
+
+def _to_bytes(fig: Figure) -> bytes:
     buf = io.BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", dpi=DPI)
-    plt.close(fig)
     buf.seek(0)
     return buf.read()
 
@@ -106,7 +113,7 @@ def mpl_cum_bar(result: AnalysisResult, L: dict, custom: dict | None = None,
         _cmap[bn] = bc[i]
     colors = [_cmap.get(lb, _BENCH_COLOR) for lb in labels_list]
 
-    fig, ax = plt.subplots(figsize=(FIG_W, FIG_H))
+    fig, ax = _new_figure(FIG_W, FIG_H)
     bars = ax.bar(range(len(labels_list)), values, color=colors, alpha=BAR_ALPHA)
     ax.set_title(L["cum_bar_title" if show_bench else "section_cum_bar"], fontsize=14)
     ax.set_ylabel(L["cum_bar_ylabel"], fontsize=11)
@@ -129,7 +136,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
                            show_assets: bool = True) -> bytes:
     fr = result.funds[fund_idx] if fund_idx < len(result.funds) else None
     if fr is None:
-        fig, ax = plt.subplots(figsize=(10, 6))
+        fig, ax = _new_figure(10, 6)
         fig.tight_layout()
         return _to_bytes(fig)
 
@@ -137,7 +144,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     S   = fr.S
     rfr = result.risk_free_rate
 
-    fig, ax = plt.subplots(figsize=(10, 6))   # 縦横比 3:5
+    fig, ax = _new_figure(10, 6)   # 縦横比 3:5
 
     # Frontier curve
     vols, rets = frontier_points(fr)
@@ -211,7 +218,7 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
 
 # ── 3. Cumulative return line ─────────────────────────────────────────────────
 
-def _date_labels(ax: plt.Axes) -> None:
+def _date_labels(ax: matplotlib.axes.Axes) -> None:
     """Year/month labels up to 6 years, years only beyond: at most 14 labels, so they never overlap."""
     start, end = ax.get_xlim()
     months = round((end - start) / 30.4375)   # 60 for 5 years
@@ -231,7 +238,7 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None,
     n_bench = len(bench_tickers)
     fc, fls, bc, bls = _resolve_multi(n_funds, n_bench, custom)
 
-    fig, ax = plt.subplots(figsize=(FIG_W, FIG_H))
+    fig, ax = _new_figure(FIG_W, FIG_H)
 
     # All funds
     for fi, fr in enumerate(result.funds):
