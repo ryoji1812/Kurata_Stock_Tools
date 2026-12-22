@@ -1150,6 +1150,14 @@ def _frontier_shown(res, fr) -> bool:
     return getattr(fr, "fixed_weights", False) or res.min_weight <= 0
 
 
+def _invest_count(fr) -> None:
+    """Stocks with a weight above 0% (the table's rows). Red outside 10-20, the
+    contest's rule for a report to be judged."""
+    n = sum(1 for w in fr.weights.values() if w > 0)
+    text = _T("invest_count").format(n=n)
+    st.caption(f":red[{text}]" if n < 10 or n > 20 else text)
+
+
 def _results():
     res = st.session_state.analysis_result
     if res is None: return
@@ -1171,7 +1179,9 @@ def _results():
     if len(res.funds) == 1:
         # Single fund: same layout as before
         c1, c2 = st.columns([1.2, 1])
-        with c1: st.dataframe(res.funds[0].weights_df, width="stretch", hide_index=True)
+        with c1:
+            st.dataframe(res.funds[0].weights_df, width="stretch", hide_index=True)
+            _invest_count(res.funds[0])
         with c2:
             try: st.altair_chart(ca.chart_weights(res, L, fund_idx=0), width="stretch")
             except Exception as e: st.warning(str(e))
@@ -1183,7 +1193,9 @@ def _results():
         for fi, tab in enumerate(fund_tabs):
             with tab:
                 c1, c2 = st.columns([1.2, 1])
-                with c1: st.dataframe(res.funds[fi].weights_df, width="stretch", hide_index=True)
+                with c1:
+                    st.dataframe(res.funds[fi].weights_df, width="stretch", hide_index=True)
+                    _invest_count(res.funds[fi])
                 with c2:
                     try: st.altair_chart(ca.chart_weights(res, L, fund_idx=fi), width="stretch")
                     except Exception as e: st.warning(str(e))
@@ -1358,7 +1370,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.34"
+APP_VERSION = "v3.35"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1594,6 +1606,9 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.35", ["入力欄と投資比率の表の下に、銘柄数を表示（結果では、10〜20銘柄から外れると赤字）",
+               "ダウンロードする Excel を見やすく作り直した",
+               "Excel に、無リスク金利と最小投資比率、計算に使った期間、投資する銘柄数、計算から除いた銘柄などの注意を追加"]),
     ("v3.34", ["「日経225・TOPIX を表示」の切り替えを追加（オフにすると、累積リターンの2つのグラフから消える）",
                "最小投資比率や言語などを変えた後に、ボタンを1回押しても反応しないことがある不具合を修正",
                "全角で入力した証券コード（７２０３）も読み取れるようにした",
@@ -1677,6 +1692,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.35": "2026/12/22",
     "v3.34": "2026/12/21",
     "v3.33": "2026/12/21",
     "v3.32": "2026/12/20",

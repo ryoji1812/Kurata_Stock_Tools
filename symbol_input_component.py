@@ -687,6 +687,8 @@ function wSumText(){
   const sum=ws.filter(w=>w!==null&&!isNaN(w)).reduce((a,b)=>a+b,0);
   return T('weight_total').replace('{sum}',String(Math.round(sum*100)/100));
 }
+/* confirmed stocks; a row being edited still counts until it is changed or removed */
+function symCount(){return T('symbol_count').replace('{n}',String(rows.filter(r=>r.confirmed||r.prev).length));}
 function _updWSum(){const el=document.getElementById('wsum'); if(el) el.textContent=wSumText();}
 function onW(row,val){
   row.weight=val; _updWSum();
@@ -936,8 +938,10 @@ function render(){
 
   h+=`</div>
   <button class="add-btn" onclick="addRow()" title="${ea(T('btn_add_symbol'))}">＋</button>`;
-  if(wm) h+=`<div class="w-foot"><span id="wsum">${esc(wSumText())}</span>
-    <button class="w-eq" onclick="equalize()">${esc(T('btn_equalize'))}</button></div>`;
+  h+=`<div class="w-foot"><span id="scount">${esc(symCount())}</span>`;
+  if(wm) h+=`<span id="wsum">${esc(wSumText())}</span>
+    <button class="w-eq" onclick="equalize()">${esc(T('btn_equalize'))}</button>`;
+  h+=`</div>`;
   document.getElementById('root').innerHTML=h;
   /* keep the open dropdown of the focused input (a rebuild must not hide it) */
   const fr=fid&&rows.find(r=>'i'+r.id===fid&&!r.confirmed&&(r.sug||[]).length);
