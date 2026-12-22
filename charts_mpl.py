@@ -10,6 +10,7 @@ import io
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
 import matplotlib_fontja  # noqa: F401 — enables Japanese fonts
 
@@ -203,11 +204,25 @@ def mpl_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     ax.set_ylabel(L["ef_ylabel"], fontsize=11)
     ax.legend(fontsize=9)
     ax.grid(True, alpha=GRID_ALPHA)
+    ax.set_xlim(left=0)   # volatility is never negative; the web chart starts at 0 too
     fig.tight_layout()
     return _to_bytes(fig)
 
 
 # ── 3. Cumulative return line ─────────────────────────────────────────────────
+
+def _date_labels(ax: plt.Axes) -> None:
+    """Year/month labels up to 6 years, years only beyond: at most 14 labels, so they never overlap."""
+    start, end = ax.get_xlim()
+    months = round((end - start) / 30.4375)   # 60 for 5 years
+    for limit, step in ((13, 1), (37, 3), (73, 6)):
+        if months <= limit:
+            ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=range(1, 13, step)))
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y/%m"))
+            return
+    ax.xaxis.set_major_locator(mdates.YearLocator(-(-(months - 1) // 144)))   # +1 year per 12 years
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+
 
 def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None,
                  show_bench: bool = True) -> bytes:
@@ -238,6 +253,8 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None,
         ax.plot(cum.index, cum * 100,
                 label=label, color=bc[i], linewidth=1.5, linestyle=bls[i])
 
+    ax.margins(x=0)   # the lines touch the left and right edges, as in the web chart
+    _date_labels(ax)
     ax.set_title(L["cum_line_title"], fontsize=14)
     ax.set_xlabel(L["chart_date"], fontsize=11)
     ax.set_ylabel(L["chart_cum_ret"], fontsize=11)

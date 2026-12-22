@@ -56,6 +56,19 @@ def _stop_if_refused(missing: list[str], start: str, end: str) -> None:
         raise PricesRefusedError(f"no prices for {missing}")
 
 
+def _whole_months(prices: pd.DataFrame, start_date: str, end_date: str) -> tuple[pd.DataFrame, pd.Timestamp]:
+    """The prices needed and the first month counted, so that 5 years give 60 monthly returns.
+    With a start in mid-month, that month is left out: it and the end month together make up
+    one month. It is counted while the end month has no prices yet (e.g. January 1-3)."""
+    start, end = pd.Timestamp(start_date), pd.Timestamp(end_date)
+    first = start.replace(day=1)
+    if end.day == 1:   # prices are taken up to the day before the end date
+        prices = prices[prices.index < end]
+    if start.day > 1 and first < end.replace(day=1) <= prices.dropna(how="all").index.max():
+        first += pd.DateOffset(months=1)
+    return prices[prices.index >= first - pd.DateOffset(months=1)], first
+
+
 # ── Result containers ─────────────────────────────────────────────────────────
 
 @dataclass
@@ -124,6 +137,7 @@ class AnalysisResult:
     # Returns & metrics
     bench_returns:     pd.DataFrame
     comparison_df:     pd.DataFrame           # full perf table
+    first_month:       str = ""               # first month counted (YYYY-MM-DD)
     dropped_funds:     list[str] = field(default_factory=list)   # funds without any price data
 
     # ── Legacy single-fund accessors (for backward compat) ────────────────
@@ -344,8 +358,7 @@ def run_analysis(
 
     # Monthly returns need the previous month's close, so fetch from the month before the
     # start date. (Yahoo leaves out the first month when the start is mid-month.)
-    first_month = pd.Timestamp(start_date).replace(day=1)
-    fetch_start = (first_month - pd.DateOffset(months=1)).strftime("%Y-%m-%d")
+    fetch_start = (pd.Timestamp(start_date).replace(day=1) - pd.DateOffset(months=1)).strftime("%Y-%m-%d")
 
     _know_time_zones(all_tickers)
     prices_raw = yf.download(
@@ -362,6 +375,8 @@ def run_analysis(
     else:
         prices = prices_raw.copy()
 
+    if not prices.empty:
+        prices, first_month = _whole_months(prices, start_date, end_date)
     prices = prices.dropna(axis=1, how="all")
 
     # Yahoo Finance 国際 API にない JP 株への価格フォールバック
@@ -667,5 +682,6 @@ def run_analysis(
         benchmark_labels   = benchmark_labels,
         bench_returns      = bench_returns,
         comparison_df      = comparison_df,
+        first_month        = first_month.strftime("%Y-%m-%d"),
         dropped_funds      = dropped_funds,
     )
