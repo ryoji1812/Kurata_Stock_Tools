@@ -92,6 +92,12 @@ class FundResult:
     # How the weights were found: "tangent" (max Sharpe), "rfr_zero" (max Sharpe with a 0%
     # risk-free rate, as no asset returns more than the set rate) or "min_vol" (max Sharpe failed)
     opt_kind:           str = "tangent"
+    # For the Excel file: first and last month used for the weights (YYYY-MM-DD), the
+    # weights as entered (fractions; fixed-weight funds only) and the table's rounded
+    # percentages by symbol (the rows of weights_df, in the same order)
+    risk_window:        tuple[str, str] = ("", "")
+    input_weights:      dict[str, float] = field(default_factory=dict)
+    weights_rounded:    dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -594,6 +600,11 @@ def run_analysis(
             missing_symbols    = missing,
             reweighted         = bool(fixed) and any(fixed.get(t, 0.0) > 0 for t in missing),
             opt_kind           = opt_kind,
+            risk_window        = ((_ret_cov.index.min().strftime("%Y-%m-%d"),
+                                   _ret_cov.index.max().strftime("%Y-%m-%d"))
+                                  if len(_ret_cov) else ("", "")),
+            input_weights      = dict(fixed) if fixed else {},
+            weights_rounded    = {sym: cents[sym] / 100 for sym in pos},
         ))
 
     if not fund_results:
