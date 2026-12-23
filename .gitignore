@@ -13,6 +13,7 @@ input.json
 output.json
 analysis_results.xlsx
 resolved_symbols.xlsx
+supplementary_data.xlsx
 
 # Streamlit secrets（認証情報 — 絶対にコミットしない）
 .streamlit/secrets.toml

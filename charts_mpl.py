@@ -12,6 +12,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.dates as mdates
 from matplotlib.figure import Figure
+from matplotlib.ticker import FixedLocator
 import matplotlib_fontja  # noqa: F401 — enables Japanese fonts
 
 import numpy as np
@@ -76,7 +77,16 @@ def _new_figure(width: float, height: float):
     return fig, fig.subplots()
 
 
+def _keep_ticks(axis) -> None:
+    """Work out the ticks once, not again at every step of the drawing. Only for an axis whose
+    range and length do not change any more."""
+    axis.set_major_locator(FixedLocator(axis.get_majorticklocs()))
+
+
 def _to_bytes(fig: Figure) -> bytes:
+    for ax in fig.axes:
+        _keep_ticks(ax.xaxis)
+        _keep_ticks(ax.yaxis)
     buf = io.BytesIO()
     fig.savefig(buf, format="png", bbox_inches="tight", dpi=DPI)
     buf.seek(0)
@@ -262,6 +272,7 @@ def mpl_cum_line(result: AnalysisResult, L: dict, custom: dict | None = None,
 
     ax.margins(x=0)   # the lines touch the left and right edges, as in the web chart
     _date_labels(ax)
+    _keep_ticks(ax.xaxis)
     ax.set_title(L["cum_line_title"], fontsize=14)
     ax.set_xlabel(L["chart_date"], fontsize=11)
     ax.set_ylabel(L["chart_cum_ret"], fontsize=11)

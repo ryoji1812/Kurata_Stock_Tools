@@ -216,13 +216,14 @@ def frontier_points(fr) -> tuple[list[float], list[float]]:
     for the chart and the PNG. One optimizer for all points: only its target return changes."""
     if not hasattr(fr, "_frontier_pts"):
         ef = EfficientFrontier(fr.mu, fr.S)
+        mu, cov = fr.mu.to_numpy(), np.ascontiguousarray(fr.S)
         vols, rets = [], []
         for r in np.linspace(float(fr.mu.min()), float(fr.mu.max()), 60):
             try:
                 ef.efficient_return(float(r))
-                rp, vp, _ = ef.portfolio_performance()
-                vols.append(float(vp) * 100)
-                rets.append(float(rp) * 100)
+                w = ef.weights   # the same numbers as ef.portfolio_performance(), but faster
+                vols.append(float(np.sqrt(w @ cov @ w)) * 100)
+                rets.append(float(w @ mu) * 100)
             except Exception:
                 pass
         fr._frontier_pts = (vols, rets)
@@ -241,9 +242,9 @@ def _know_time_zones(tickers: list[str]) -> None:
         pass   # it asks, as before
 
 
-def _perf_stats(series: pd.Series) -> tuple[float, float, float]:
+def _perf_stats(series: pd.Series | np.ndarray) -> tuple[float, float, float]:
     ann_ret = float(series.mean() * 12)
-    ann_vol = float(series.std() * np.sqrt(12))
+    ann_vol = float(series.std(ddof=1) * np.sqrt(12))
     cum_ret = float((1 + series).prod() - 1)
     return ann_ret, ann_vol, cum_ret
 
@@ -258,15 +259,14 @@ def _calc_portfolio_returns(
     returns_df: pd.DataFrame, weights: pd.Series
 ) -> pd.Series:
     result: dict = {}
-    for date, row in returns_df.iterrows():
-        listed = row.dropna()
-        if listed.empty:
-            continue
-        w     = weights[listed.index]
-        w_sum = float(w.sum())
+    all_w = weights[returns_df.columns].to_numpy()
+    for date, row in zip(returns_df.index, returns_df.to_numpy()):
+        listed = ~np.isnan(row)
+        w      = all_w[listed]
+        w_sum  = float(w.sum())   # 0 when no stock has data for this month
         if w_sum == 0:
             continue
-        result[date] = float((listed * (w / w_sum)).sum())
+        result[date] = float((row[listed] * (w / w_sum)).sum())
     return pd.Series(result)
 
 

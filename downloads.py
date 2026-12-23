@@ -11,13 +11,16 @@ import math
 import re
 import unicodedata
 import zipfile
+from copy import copy
 from datetime import date, datetime
 
+import numpy as np
 import openpyxl
 import pandas as pd
+from openpyxl.cell import Cell
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 
-from analysis import AnalysisResult
+from analysis import AnalysisResult, _perf_stats, _sharpe
 
 
 def _safe_names(names: list[str], bad: str, limit: int, reserved: tuple[str, ...] = ()) -> list[str]:
@@ -35,12 +38,6 @@ def _safe_names(names: list[str], bad: str, limit: int, reserved: tuple[str, ...
     return out
 
 
-def _sheet_names(result: AnalysisResult, reserved: tuple[str, ...] = ()) -> list[str]:
-    """Excel sheet title of each fund (Excel: 31 characters, no []:*?/\\, no outer ')."""
-    return _safe_names([fr.fund_name for fr in result.funds],
-                       r"[\[\]:*?/\\\x00-\x1f]|^'|'$", 31, reserved)
-
-
 def frontier_png_names(result: AnalysisResult) -> list[str]:
     """File name of each fund's efficient frontier PNG."""
     if len(result.funds) == 1:
@@ -49,14 +46,13 @@ def frontier_png_names(result: AnalysisResult) -> list[str]:
     return [f"efficient_frontier_{s}.png" for s in stems]
 
 
-def _no_formulas(wb: openpyxl.Workbook) -> None:
+def _no_formulas(ws, last_row: int | None = None) -> None:
     """The files hold no formula of their own, so a text that starts with "=" is a name that
     somebody typed: keep it as text (openpyxl would make a formula that Excel runs)."""
-    for ws in wb.worksheets:
-        for row in ws.iter_rows():
-            for cell in row:
-                if cell.data_type == "f":
-                    cell.data_type, cell.quotePrefix = "s", True
+    for row in ws.iter_rows(max_row=last_row):
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type, cell.quotePrefix = "s", True
 
 
 # ── Excel layout helpers ────────────────────────────────────────────────
@@ -102,35 +98,72 @@ def _xl_fit(ws, skip: set) -> None:
                 continue
             w = sum(2.1 if unicodedata.east_asian_width(ch) in "WFA" else 1.1
                     for ch in _xl_shown(c))
-            if c.font is not None and c.font.b:
+            if c.font.b:
                 w *= 1.08
             widths[c.column_letter] = max(widths.get(c.column_letter, 0.0), w)
     for col, w in widths.items():
         ws.column_dimensions[col].width = min(255, max(8, round(w + 2.5, 1)))
 
 
-def _xl_table(ws, r0: int, head: list[str], rows: list[list], fmts: list) -> int:
-    """A bordered table from row r0 (header) on; returns the last row."""
+def _same_style(cell, model) -> None:
+    """Give a cell the look of another cell of the same file. Setting the border, font, ... of
+    every cell one by one takes most of the time in a table of some thousand cells."""
+    try:
+        cell._style = copy(model._style)
+    except AttributeError:   # openpyxl without this inner attribute: the slow way, same result
+        for k in ("font", "fill", "border", "alignment", "number_format"):
+            setattr(cell, k, copy(getattr(model, k)))
+
+
+def _xl_table(ws, r0: int, head: list[str], rows: list[list], fmts: list,
+              grey_from: int | None = None) -> int:
+    """A bordered table from row r0 (header) on; returns the last row. The rows from number
+    `grey_from` on (0 = the first below the header) are in grey letters."""
+    first = None
     for j, h in enumerate(head, 1):
         c = ws.cell(r0, j, h)
-        c.font, c.fill, c.border = _XL_BOLD, _XL_HEAD, _XL_BOX
-        c.alignment = Alignment(horizontal="center")
-    for i, row in enumerate(rows, 1):
+        if first is None:
+            c.font, c.fill, c.border = _XL_BOLD, _XL_HEAD, _XL_BOX
+            c.alignment = Alignment(horizontal="center")
+            first = c
+        else:
+            _same_style(c, first)
+    models = {}   # (number format, grey or not) → the first cell that looks like this
+    for i, row in enumerate(rows):
+        grey = grey_from is not None and i >= grey_from
         for j, v in enumerate(row, 1):
             if isinstance(v, float) and not math.isfinite(v):
                 v = None
-            c = ws.cell(r0 + i, j, v)
+            c = ws.cell(r0 + 1 + i, j, v)
+            fmt = fmts[j - 1]
+            if (fmt, grey) in models:
+                _same_style(c, models[fmt, grey])
+                continue
+            models[fmt, grey] = c
             c.border = _XL_BOX
-            if fmts[j - 1]:
-                c.number_format = fmts[j - 1]
+            if fmt:
+                c.number_format = fmt
+            if grey:
+                c.font = Font(color=_XL_GREY)
     return r0 + len(rows)
+
+
+def _xl_more_rows(ws, r: int, rows: list[list]) -> int:
+    """Add rows below row r (the last one) that look like it; returns the new last row."""
+    models = ws[r]
+    for row in rows:
+        cells = [Cell(ws, value=v) for v in row]
+        for cell, model in zip(cells, models):
+            _same_style(cell, model)
+        ws.append(cells)
+    return r + len(rows)
 
 
 def _xl_months(L: dict, idx) -> str:
     """"2021/12〜2026/12（61か月）" for a monthly index ("" when empty)."""
     if idx is None or len(idx) == 0:
         return ""
-    a, b = pd.Timestamp(min(idx)), pd.Timestamp(max(idx))
+    a, b = idx.min(), idx.max()
     return L["xl_months"].format(start=f"{a.year}/{a.month:02d}", end=f"{b.year}/{b.month:02d}",
                                  n=len(idx))
 
@@ -167,6 +200,36 @@ def _xl_code(sym: str, country: str) -> str:
     return sym.rsplit(".", 1)[0] if country == "JP" else sym
 
 
+def _names_and_codes(result: AnalysisResult) -> tuple[list[dict], list]:
+    """For each fund: {symbol: name}, and the function that gives a symbol's code to show
+    (read once per result, for all the files)."""
+    if not hasattr(result, "_names_codes"):
+        names_of = [{k: ("" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v))
+                     for k, v in zip(fr.confirmed_df["symbol"],
+                                     fr.confirmed_df.get("name", fr.confirmed_df["symbol"]))}
+                    for fr in result.funds]
+        country_of = [dict(zip(fr.confirmed_df["symbol"], fr.confirmed_df["country"]))
+                      if "country" in fr.confirmed_df else {} for fr in result.funds]
+        result._names_codes = names_of, [lambda s, c=c: _xl_code(s, c.get(s, "")) for c in country_of]
+    return result._names_codes
+
+
+def _opt_label(fr, L: dict) -> str:
+    if getattr(fr, "fixed_weights", False):
+        return L["excel_opt_fixed"]
+    return L[{"min_vol": "excel_opt_min_vol", "rfr_zero": "excel_opt_tangent_rfr0"}
+             .get(getattr(fr, "opt_kind", "tangent"), "excel_opt_tangent")]
+
+
+def _window(fr, L: dict) -> str:
+    """first〜last month of the returns used for the weights, and how many months"""
+    a, b = getattr(fr, "risk_window", ("", ""))
+    if not a:
+        return ""
+    return L["xl_months"].format(start=a[:7].replace("-", "/"), end=b[:7].replace("-", "/"),
+                                 n=fr.risk_months)
+
+
 def _xl_print(ws) -> None:
     ws.sheet_view.showGridLines = False
     ws.page_setup.orientation = "landscape"
@@ -179,13 +242,7 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
     結果シート (one line per fund, then each fund's weights and notes) and
     パフォーマンス比較サマリー (the results table)."""
     wb = openpyxl.Workbook()
-    names_of = [dict(zip(fr.confirmed_df["symbol"], fr.confirmed_df.get("name", fr.confirmed_df["symbol"])))
-                for fr in result.funds]
-    names_of = [{k: ("" if v is None or (isinstance(v, float) and math.isnan(v)) else str(v))
-                 for k, v in d.items()} for d in names_of]
-    country_of = [dict(zip(fr.confirmed_df["symbol"], fr.confirmed_df["country"]))
-                  if "country" in fr.confirmed_df else {} for fr in result.funds]
-    codes_of = [lambda s, c=c: _xl_code(s, c.get(s, "")) for c in country_of]
+    names_of, codes_of = _names_and_codes(result)
 
     # ── 入力シート ────────────────────────────────────────────────────
     ws = wb.active
@@ -228,25 +285,11 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
     c = ws.cell(2, 2, datetime.strptime(result.timestamp[:19], "%Y-%m-%d %H:%M:%S"))
     c.number_format, c.alignment = "yyyy/mm/dd hh:mm", Alignment(horizontal="left")
 
-    def _opt_label(fr) -> str:
-        if getattr(fr, "fixed_weights", False):
-            return L["excel_opt_fixed"]
-        return L[{"min_vol": "excel_opt_min_vol", "rfr_zero": "excel_opt_tangent_rfr0"}
-                 .get(getattr(fr, "opt_kind", "tangent"), "excel_opt_tangent")]
-
-    def _window(fr) -> str:
-        """first〜last month of the returns used for the weights, and how many months"""
-        a, b = getattr(fr, "risk_window", ("", ""))
-        if not a:
-            return ""
-        return L["xl_months"].format(start=a[:7].replace("-", "/"), end=b[:7].replace("-", "/"),
-                                     n=fr.risk_months)
-
     counts = [sum(1 for w in fr.weights.values() if w > 0) for fr in result.funds]
     r = _xl_table(ws, 4,
                   [L["xl_fund"], L["excel_opt_type"], L["xl_count"], L["xl_window"],
                    L["excel_exp_return"], L["excel_ann_risk"], L["excel_sharpe"]],
-                  [[fr.fund_name, _opt_label(fr), L["xl_n_assets"].format(n=n), _window(fr),
+                  [[fr.fund_name, _opt_label(fr, L), L["xl_n_assets"].format(n=n), _window(fr, L),
                     float(fr.expected_return), float(fr.volatility), float(fr.sharpe)]
                    for fr, n in zip(result.funds, counts)],
                   [None, None, None, None, _XL_PCT, _XL_PCT, _XL_NUM])
@@ -321,69 +364,245 @@ def build_analysis_xlsx(result: AnalysisResult, L: dict) -> bytes:
     _xl_fit(ws, {ws.cell(r + 2, 1).coordinate, ws.cell(r + 3, 1).coordinate})
     _xl_print(ws)
 
-    _no_formulas(wb)
+    for ws in wb.worksheets:
+        _no_formulas(ws)
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
     return buf.read()
 
 
-def build_resolved_xlsx(result: AnalysisResult) -> bytes:
-    """Build resolved_symbols.xlsx and return bytes.
-    Accepts AnalysisResult (multi-fund) or a plain DataFrame (legacy).
-    """
+# ── Each stock's performance and the monthly values: for the second Excel file and the JSON ──
+def _series_stats(r: pd.Series | np.ndarray, rfr: float) -> list:
+    """[cumulative return, yearly return, yearly risk, Sharpe ratio] of monthly returns,
+    calculated like the performance table on the page"""
+    if len(r) == 0:
+        return [None] * 4
+    ret, vol, cum = _perf_stats(r if len(r) > 1 else pd.Series(r))   # one month has no risk (NaN)
+    return [cum, ret, vol, _sharpe(ret, vol, rfr)]
+
+
+def _details(result: AnalysisResult) -> tuple[list[dict], list, dict[str, list]]:
+    """Calculated once per result, for both files:
+    - for each fund {symbol: (its statistics, its months)}; the invested stocks first, then those with 0%
+    - the months, and {name: value at the end of each of these months, None without data} of every
+      fund, index and stock (each stock once). The month before the first return is 100."""
+    if not hasattr(result, "_stock_details"):
+        spans = {}   # the months with data; most stocks have the same ones, so they share one object
+
+        def _data(x: np.ndarray, index: pd.Index) -> tuple[np.ndarray, pd.Index]:
+            """Monthly returns without the empty months, and their months."""
+            has = pd.notna(x)
+            key = index.to_numpy()[has].tobytes()
+            if key not in spans:
+                spans[key] = index[has]
+            return x[has], spans[key]
+
+        table   = result.prices.pct_change()
+        returns = {s: _data(x, table.index) for s, x in zip(table.columns, table.to_numpy().T)}
+        names_of, codes_of = _names_and_codes(result)
+        series = {fr.fund_name: _data(fr.portfolio_returns.to_numpy(), fr.portfolio_returns.index)
+                  for fr in result.funds}
+        series |= {result.benchmark_labels[s]: returns[s] for s in result.bench_tickers}
+        stats, by_fund = {}, []
+        for fr, names, code in zip(result.funds, names_of, codes_of):
+            order = sorted(fr.fund_tickers, key=lambda s: s not in fr.weights_rounded)
+            for s in order:
+                series.setdefault(f"{code(s)} {names.get(s, '')}".strip(), returns[s])
+                if s not in stats:
+                    x, months = returns[s]
+                    stats[s] = (_series_stats(x, result.risk_free_rate), months)
+            by_fund.append({s: stats[s] for s in order})
+
+        used  = {id(months): months for x, months in series.values() if len(x)}
+        start = {k: months[0] - pd.DateOffset(months=1) for k, months in used.items()}
+        axis  = sorted(set(start.values()).union(*used.values()))
+        row   = {t: i for i, t in enumerate(axis)}
+        rows  = {k: [row[start[k]]] + [row[t] for t in months] for k, months in used.items()}
+        levels = {}
+        for name, (x, months) in series.items():
+            levels[name] = values = [None] * len(axis)
+            if len(x):
+                for i, v in zip(rows[id(months)], [100.0] + (100 * (1 + x).cumprod()).tolist()):
+                    values[i] = v
+        result._stock_details = (by_fund, axis, levels)
+    return result._stock_details
+
+
+def build_extra_xlsx(result: AnalysisResult, L: dict) -> bytes:
+    """Build supplementary_data.xlsx and return bytes: the performance of each stock, and the
+    monthly values of the funds, indices and stocks. The main results are in analysis_results.xlsx."""
+    wb = openpyxl.Workbook()
+    names_of, codes_of = _names_and_codes(result)
+    stocks, months, levels = _details(result)
+    heads = [L["col_cum_return"], L["col_ann_return"], L["col_ann_risk"], L["col_sharpe"], L["xl_window"]]
+    fmts = [_XL_PCT, _XL_PCT, _XL_PCT, _XL_NUM, None]
+    skip: set[str] = set()
+
+    # ── 成績の内訳 ───────────────────────────────────────────────
+    ws = wb.active
+    ws.title = L["sup_sheet_stocks"]
+
+    def _band(r: int, text: str) -> None:
+        c = ws.cell(r, 1, text)
+        c.fill, c.font = _XL_BAND, Font(bold=True, color="FFFFFF", size=12)
+        for j in range(2, 9):
+            _same_style(ws.cell(r, j), c)
+        skip.add(c.coordinate)
+
+    def _values(r: pd.Series) -> list:
+        return _series_stats(r, result.risk_free_rate) + [_xl_months(L, r.index)]
+
+    _band(1, L["sup_funds"])
+    rows = [[fr.fund_name, None, None] + _values(fr.portfolio_returns) for fr in result.funds] + \
+           [[result.benchmark_labels[s], None, None] + _values(result.bench_returns[s].dropna())
+            for s in result.bench_tickers]
+    for i in range(2, len(rows) + 3):   # the name takes the three columns that the stock tables need
+        ws.merge_cells(start_row=i, start_column=1, end_row=i, end_column=3)   # (slow once there are borders)
+        skip.add(f"A{i}")
+    r = _xl_table(ws, 2, [L["col_portfolio"], None, None] + heads, rows, [None] * 3 + fmts)
+    any_zero = False
+    for fr, by_symbol, names, code in zip(result.funds, stocks, names_of, codes_of):
+        wr = fr.weights_rounded
+        r += 2
+        _band(r, L["sup_fund_stocks"].format(fund=fr.fund_name))
+        invested = sum(1 for s in by_symbol if s in wr)   # they come first
+        any_zero = any_zero or invested < len(by_symbol)
+        r = _xl_table(ws, r + 1, [L["col_code"], L["xl_name"], L["xl_weight"]] + heads,
+                      [[code(s), names.get(s, ""), round(wr.get(s, 0.0) / 100, 6)]
+                       + x + [_xl_months(L, idx)] for s, (x, idx) in by_symbol.items()],
+                      [None, None, _XL_PCT] + fmts, grey_from=invested)
+        r += 1
+        c = ws.cell(r, 1, L["col_total"])
+        c.font, c.fill, c.border = _XL_BOLD, _XL_TOTAL, _XL_BOX
+        for j in range(2, 9):
+            _same_style(ws.cell(r, j), c)
+        c = ws.cell(r, 3, round(sum(wr.values()) / 100, 6))
+        c.number_format = _XL_PCT
+    r += 1
+    for key in ("sup_note_actual", "sup_note_same") + (("sup_note_zero",) if any_zero else ()):
+        r += 1
+        c = ws.cell(r, 1, L[key])
+        c.font = _XL_NOTE
+        skip.add(c.coordinate)
+    _xl_fit(ws, skip)
+    _xl_print(ws)
+
+    # ── 月ごとの推移 ───────────────────────────────────────────────
+    ws = wb.create_sheet(L["sup_sheet_months"])
+    n_main = len(result.funds) + len(result.bench_tickers)
+    rows = [[t.date()] + [None if v is None else round(v, 2) for v in values]
+            for t, *values in zip(months, *levels.values())]
+    _xl_table(ws, 1, [L["sup_month"]] + list(levels), rows[:1], ["yyyy/mm"] + ["0.0"] * len(levels))
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for c in ws[1]:
+        _same_style(c, ws["A1"])
+        ws.column_dimensions[c.column_letter].width = 10 if c.column == 1 else 14
+    ws.row_dimensions[1].height = 48
+    ws.cell(2, 1).alignment = Alignment(horizontal="center")
+    for j in range(2, n_main + 2):   # funds and indices stand out from the stocks
+        ws.cell(2, j).font = _XL_BOLD
+    r = _xl_more_rows(ws, 2, rows[1:])
+    ws.freeze_panes = "B2"
+    for k, key in enumerate(("sup_note_base", "sup_note_late", "sup_note_adjusted"), 2):
+        ws.cell(r + k, 1, L[key]).font = _XL_NOTE
+    _xl_print(ws)
+
+    _no_formulas(wb.worksheets[0])
+    _no_formulas(ws, last_row=1)   # below the names there are only dates and numbers
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        if hasattr(result, "funds"):
-            sheets = _sheet_names(result) if len(result.funds) > 1 else ["resolved_symbols"]
-            for fr, sheet in zip(result.funds, sheets):
-                fr.confirmed_df.to_excel(writer, sheet_name=sheet, index=False)
-        else:
-            # Legacy: result is a DataFrame
-            result.to_excel(writer, sheet_name="resolved_symbols", index=False)
-        _no_formulas(writer.book)
-    buf.seek(0)
-    return buf.read()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def build_output_json(result: AnalysisResult, L: dict) -> bytes:
-    """Build output.json and return bytes."""
-    funds_data = []
-    for fr in result.funds:
-        funds_data.append({
-            "fund_name":       fr.fund_name,
-            "expected_return": round(fr.expected_return * 100, 4),
-            "volatility":      round(fr.volatility * 100, 4),
-            "sharpe":          round(fr.sharpe, 4),
-            "weights": {
-                sym: round(w, 6)
-                for sym, w in fr.weights.items() if w > 0
-            },
-            "weights_table": {
-                "header": fr.weights_df.columns.tolist(),
-                "data":   fr.weights_df.values.tolist(),
-            },
-        })
+    """Build output.json and return bytes: what was entered, and everything on the page and in
+    the two Excel files except the charts, under the names used there."""
+    names_of, codes_of = _names_and_codes(result)
+    stocks, months, levels = _details(result)
+    month = [f"{t.year}/{t.month:02d}" for t in months]
 
+    def _pc(name: str) -> str:
+        return L["js_percent"].format(name=name)
+
+    def _num(v, percent: bool):
+        return None if v is None or not math.isfinite(v) else round(float(v) * 100, 2) if percent else round(float(v), 3)
+
+    entered, weights, by_stock = [], [], []
+    for fr, by_symbol, names, code in zip(result.funds, stocks, names_of, codes_of):
+        given, wr = fr.input_weights, fr.weights_rounded
+        rows = []
+        for x in fr.confirmed_df.to_dict("records"):
+            s = x["symbol"]
+            row = {L["col_code"]: code(s), L["xl_name"]: names.get(s, ""),
+                   L["col_exchange"]: x.get("exchange", ""), L["col_country"]: x.get("country", "")}
+            if given:
+                row[_pc(L["xl_input_weight"])] = _num(given.get(s), True)
+            rows.append(row)
+        entered.append({L["xl_fund"]: fr.fund_name,
+                        L["js_mode"]: L["js_mode_given" if given else "js_mode_auto"],
+                        L["js_stocks"]: rows})
+        weights.append({
+            L["xl_fund"]: fr.fund_name, L["excel_opt_type"]: _opt_label(fr, L),
+            L["xl_count"]: len(wr), L["xl_window"]: _window(fr, L),
+            L["xl_weight"]: [{L["col_code"]: code(s), L["xl_name"]: names.get(s, ""), _pc(L["xl_weight"]): p}
+                             for s, p in wr.items()],
+            L["js_estimate"]: {_pc(L["js_exp_return"]): _num(fr.expected_return, True),
+                               _pc(L["col_ann_risk"]): _num(fr.volatility, True),
+                               L["col_sharpe"]: _num(fr.sharpe, False)},
+            L["xl_notes"]: [f"{f'{c} {n}'.strip()}{L['js_colon']}{t}" if c else t
+                            for c, n, t in _xl_fund_notes(result, fr, L, names, code)]})
+        rows = []
+        for s, ((cum, ret, vol, sharpe), idx) in by_symbol.items():
+            rows.append({L["col_code"]: code(s), L["xl_name"]: names.get(s, ""),
+                         _pc(L["xl_weight"]): wr.get(s, 0.0),
+                         _pc(L["col_cum_return"]): _num(cum, True), _pc(L["col_ann_return"]): _num(ret, True),
+                         _pc(L["col_ann_risk"]): _num(vol, True), L["col_sharpe"]: _num(sharpe, False),
+                         L["xl_window"]: _xl_months(L, idx)})
+        by_stock.append({L["xl_fund"]: fr.fund_name, L["js_stocks"]: rows})
+
+    # the table on the page; its rows are the funds, then the indices
+    percent = {L[k] for k in ("col_ann_return", "col_ann_risk", "col_cum_return", "col_var", "col_cvar")}
+    series = [fr.portfolio_returns for fr in result.funds] + \
+             [result.bench_returns[s].dropna() for s in result.bench_tickers]
+    table = [{(_pc(k) if k in percent else k): (v if isinstance(v, str) else _num(v, k in percent))
+              for k, v in row.items()} | {L["xl_window"]: _xl_months(L, r.index)}
+             for (_, row), r in zip(result.comparison_df.iterrows(), series)]
+
+    output = {L["excel_calc_date"]: result.timestamp, L["xl_weight"]: weights,
+              L["js_performance"]: table, L["js_by_stock"]: by_stock,
+              L["js_months"]: {name: {t: round(v, 1) for t, v in zip(month, x) if v is not None}
+                               for name, x in levels.items()}}
+    if result.dropped_funds:
+        output[L["js_dropped"]] = list(result.dropped_funds)
     payload = {
-        "timestamp":        result.timestamp,
-        "portfolio_name":   result.portfolio_name,
-        "start_date":       result.start_date,
-        "end_date":         result.end_date,
-        "funds":            funds_data,
-        # Legacy single-fund fields (first fund)
-        "expected_return":  funds_data[0]["expected_return"] if funds_data else 0,
-        "volatility":       funds_data[0]["volatility"] if funds_data else 0,
-        "sharpe":           funds_data[0]["sharpe"] if funds_data else 0,
-        "weights":          funds_data[0]["weights"] if funds_data else {},
-        "results_table":    funds_data[0]["weights_table"] if funds_data else {},
-        "comparison_summary": {
-            "header": result.comparison_df.columns.tolist(),
-            "data":   result.comparison_df.values.tolist(),
-        },
+        L["js_input"]: {L["label_portfolio_name"]: result.portfolio_name,
+                        L["label_start_date"]: result.start_date[:10], L["label_end_date"]: result.end_date[:10],
+                        _pc(L["label_risk_free_rate"]): round(result.risk_free_rate * 100, 4),
+                        _pc(L["label_min_weight"]): round(result.min_weight * 100, 4),
+                        L["label_user_country"]: result.user_country, L["js_funds"]: entered},
+        L["js_output"]: output,
     }
-    return json.dumps(_no_nan(payload), ensure_ascii=False, indent=4,
-                      allow_nan=False).encode("utf-8")
+    try:
+        text = _json_lines(payload)
+    except ValueError:   # a value that is not a number
+        text = _json_lines(_no_nan(payload))
+    return text.encode("utf-8")
+
+
+def _json_lines(x, depth: int = 0) -> str:
+    """JSON text with one line for each stock, table row and monthly series: easy to read,
+    and much smaller than one line for each value."""
+    values = x.values() if isinstance(x, dict) else x if isinstance(x, list) else ()
+    nested = any(isinstance(v, (dict, list)) for v in values)
+    if not values or (depth > 1 and isinstance(x, dict) and not nested):
+        return json.dumps(x, ensure_ascii=False, allow_nan=False)
+    if isinstance(x, dict):
+        items = [f"{json.dumps(k, ensure_ascii=False)}: {_json_lines(v, depth + 1)}" for k, v in x.items()]
+    else:
+        items = [_json_lines(v, depth + 1) for v in x]
+    pad, (a, b) = "  " * depth, ("{}" if isinstance(x, dict) else "[]")
+    return a + "\n" + ",\n".join(f"{pad}  {i}" for i in items) + f"\n{pad}{b}"
 
 
 def _no_nan(x):
@@ -400,16 +619,16 @@ def _no_nan(x):
 
 def build_zip(
     xlsx_bytes:     bytes,
-    resolved_bytes: bytes,
+    extra_bytes:    bytes,
     json_bytes:     bytes,
     chart_bytes:    dict[str, bytes],   # filename → bytes
 ) -> bytes:
     """Pack all download files into a single ZIP and return bytes."""
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("analysis_results.xlsx",  xlsx_bytes)
-        zf.writestr("resolved_symbols.xlsx",  resolved_bytes)
-        zf.writestr("output.json",            json_bytes)
+    with zipfile.ZipFile(buf, "w") as zf:   # Excel and PNG files are compressed already
+        zf.writestr("analysis_results.xlsx",   xlsx_bytes)
+        zf.writestr("supplementary_data.xlsx", extra_bytes)
+        zf.writestr("output.json",             json_bytes, zipfile.ZIP_DEFLATED)
         for fname, data in chart_bytes.items():
             zf.writestr(fname, data)
     buf.seek(0)
