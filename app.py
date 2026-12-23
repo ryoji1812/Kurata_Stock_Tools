@@ -21,7 +21,7 @@ from analysis import JST, run_analysis, NoPriceDataError, PricesRefusedError
 import charts_altair as ca
 import charts_mpl    as cm
 from downloads import (
-    build_analysis_xlsx, build_resolved_xlsx,
+    build_analysis_xlsx, build_extra_xlsx,
     build_output_json, build_zip, frontier_png_names,
 )
 from cloud_backup import upload_to_drive_async
@@ -876,13 +876,15 @@ def _autosave(res, files: dict) -> Path:
     return out_dir
 
 
-# ── PNG files and ZIP ─────────────────────────────────────────────────────────
+# ── PNG files, supplementary data and ZIP ─────────────────────────────────────
 # Nobody waits for them to see the results: they are made after the results are on the page, at
 # the end of the same page run (_finish_files). Until then their download buttons are grey.
-# They are in st.session_state.chart_bytes; the options they are drawn with are in "_png_opts".
+# They are in st.session_state.chart_bytes; the options the PNG files are drawn with are in "_png_opts".
 
 _CUM_PNGS = ("cumulative_return_summary.png", "cumulative_return_timeseries.png")
+_SUP_XLSX = "supplementary_data.xlsx"
 _ZIP      = "zip"
+_XLSX     = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 _waiting  = {}   # file still to be made → place of its button (this page run only)
 
 
@@ -912,8 +914,8 @@ def _redo_pngs(names, **opts) -> None:
 
 
 def _dl(f, place=st):
-    """Download button of a PNG file or of the ZIP, grey while the file is still to be made."""
-    label = _T("btn_download_all" if f == _ZIP else "btn_download_png")
+    """Download button of a file that is made after the results, grey while it is still to be made."""
+    label = _T({_ZIP: "btn_download_all", _SUP_XLSX: "download_extra"}.get(f, "btn_download_png"))
     data  = st.session_state.chart_bytes.get(f)
     if data is None:
         _waiting[f] = st.empty()
@@ -922,26 +924,28 @@ def _dl(f, place=st):
         place.download_button(label, data, f"{_result_name(st.session_state.analysis_result)}.zip",
                               "application/zip", key="zip", on_click="ignore")
     else:
-        place.download_button(label, data, f, "image/png", key=f"dl_{f}", on_click="ignore")
+        place.download_button(label, data, f, _XLSX if f == _SUP_XLSX else "image/png",
+                              key=f"dl_{f}", on_click="ignore")
 
 
 def _finish_files() -> None:
-    """At the end of the page: make the files whose buttons are still grey, from top to bottom,
-    and switch the buttons on. If this run is cut off (another click), the next one goes on."""
+    """At the end of the page: make the files whose buttons are still grey, in the order of the
+    buttons (the ZIP last), and switch them on. If this run is cut off (another click), the next
+    one goes on."""
     if not _waiting:
         return
     res, files = st.session_state.analysis_result, st.session_state.chart_bytes
-    jobs = _png_jobs(res)
+    pngs = _png_jobs(res)
+    jobs = {**pngs, _SUP_XLSX: partial(build_extra_xlsx, res, _L[st.session_state["_chart_lang"]])}
     for f, place in _waiting.items():
         if f != _ZIP:
             files[f] = jobs[f]()
-        else:   # the last button of the page: all PNG files are there
-            pngs = {png: files[png] for png in jobs}
+        else:   # all the other files are there
             files[f] = build_zip(xlsx_bytes=res._files["analysis_results.xlsx"],
-                                 resolved_bytes=res._files["resolved_symbols.xlsx"],
-                                 json_bytes=res._files["output.json"], chart_bytes=pngs)
+                                 extra_bytes=files[_SUP_XLSX], json_bytes=res._files["output.json"],
+                                 chart_bytes={png: files[png] for png in pngs})
             if not res._all_saved.is_set():
-                _autosave(res, pngs)
+                _autosave(res, {name: files[name] for name in jobs})
                 res._all_saved.set()
         _dl(f, place)
 
@@ -992,12 +996,11 @@ def _analyse():
         _p(_T("step_done"))
         # Files made once here, not on every page run. They belong to the result, and the result
         # is stored only when all are ready: a run that is cut off cannot mix old and new.
-        # The PNG files and the ZIP follow when the results are on the page (_finish_files).
+        # The other files follow when the results are on the page (_finish_files).
         res._files = {"analysis_results.xlsx": build_analysis_xlsx(res, L),
-                      "resolved_symbols.xlsx": build_resolved_xlsx(res),
                       "output.json": build_output_json(res, L)}
         res._uid       = uuid.uuid4().hex    # tells its kept charts from those of other results
-        res._all_saved = threading.Event()   # set when its PNG files are in ./portfolios too
+        res._all_saved = threading.Event()   # set when all its files are in ./portfolios
         st.session_state.chart_bytes = {}
         st.session_state["_png_opts"] = dict(
             custom=_get_custom_colors(),
@@ -1311,10 +1314,8 @@ def _results():
             for i, (_, _, body) in enumerate(notes):
                 if i: st.divider()
                 st.markdown(body)
-    xlsx_b, res_b, json_b = (res._files[n] for n in (
-        "analysis_results.xlsx", "resolved_symbols.xlsx", "output.json"))
-    st.download_button(_T("download_xlsx"), xlsx_b, "analysis_results.xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="xl", on_click="ignore")
+    st.download_button(_T("download_xlsx"), res._files["analysis_results.xlsx"], "analysis_results.xlsx",
+                       _XLSX, key="xl", on_click="ignore")
 
     cc = _get_custom_colors()
 
@@ -1378,12 +1379,11 @@ def _results():
     _dl(_CUM_PNGS[1])
 
     st.divider(); st.subheader(_T("btn_download_all"))
-    cz, cj, cr = st.columns(3)
-    with cz: _dl(_ZIP)
-    cj.download_button(_T("download_json"), json_b, "output.json",
+    cz, cj, ce = st.columns(3)
+    with ce: _dl(_SUP_XLSX)
+    with cz: _dl(_ZIP)   # after all the others: it holds them
+    cj.download_button(_T("download_json"), res._files["output.json"], "output.json",
         "application/json", key="json_dl", on_click="ignore")
-    cr.download_button(_T("download_resolved"), res_b, "resolved_symbols.xlsx",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key="res_dl", on_click="ignore")
 
 
 # During the analysis: disable what would interrupt it (any widget triggers a rerun).
@@ -1433,7 +1433,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.37"
+APP_VERSION = "v3.38"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1670,6 +1670,9 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.38", ["ダウンロードに「補足データ」を追加（銘柄ごとの成績と、月ごとの推移をまとめた Excel）",
+               "JSON の内容を整理し、入力した内容、銘柄ごとの成績、月ごとの推移も入れた",
+               "「銘柄解決ログ」は、ほかのファイルと内容が重なるため廃止"]),
     ("v3.37", ["分析の結果と、その後の設定変更の表示を速くした（計算結果は変わらない）",
                "PNG と ZIP のダウンロードボタンは、結果が表示された少し後に押せるようになる",
                "何人かが同時に使うと、ダウンロードした PNG の大きさや文字が乱れることがある不具合を修正（v3.33 の修正で残っていた分）"]),
@@ -1762,6 +1765,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.38": "2026/12/24",
     "v3.37": "2026/12/23",
     "v3.36": "2026/12/22",
     "v3.35": "2026/12/22",

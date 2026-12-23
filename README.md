@@ -105,8 +105,8 @@ docker compose -f build/docker-compose.yml up
 | ファイル | 内容 |
 |---|---|
 | `analysis_results.xlsx` | 入力した銘柄と期間・ファンドごとの投資比率・パフォーマンス比較 |
-| `resolved_symbols.xlsx` | 確定した銘柄の一覧（コード・銘柄名・取引所・国） |
-| `output.json` | 投資比率・リターン・リスクなど（機械可読形式） |
+| `supplementary_data.xlsx` | 補足データ（銘柄ごとの成績・月ごとの推移） |
+| `output.json` | 入力した内容と、グラフ以外の結果のすべて（機械可読形式） |
 | `*.png` | 累積リターンと効率的フロンティアのグラフ |
 | `portfolios/<name>_<datetime>/` | 上記の自動保存フォルダ |
 
