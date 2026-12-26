@@ -1437,7 +1437,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.39"
+APP_VERSION = "v3.40"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1580,7 +1580,7 @@ def _guide_page():
         if lvl == 1:
             toc.append(text)
     _skip = lambda *a, **k: None
-    exec(src, {**names, "H": _h, "P": _skip, "B": _skip, "BOX": _skip, "TABLE": _skip, "IMGP": _skip})
+    exec(src, {**names, "H": _h, "P": _skip, "B": _skip, "BOX": _skip, "TABLE": _skip, "IMGP": _skip, "DL": _skip})
 
     # contents list in the sidebar, under the page menu: always at hand while scrolling
     with st.sidebar.container(key="guide_toc"):
@@ -1664,7 +1664,11 @@ def _guide_page():
                 with st.container(horizontal_alignment="center"), st.container(width=round(width_mm * 4.4)):
                     st.image(str(path), caption=caption, width="stretch", output_format="PNG")
 
-        exec(src, {**names, "H": H, "P": P, "B": B, "BOX": BOX, "TABLE": TABLE, "IMGP": IMGP})
+        def DL(label, file, name):          # a file of the guide folder to download
+            side[0] = None
+            st.download_button(label, (_GUIDE_DIR / file).read_bytes(), name, on_click="ignore")
+
+        exec(src, {**names, "H": H, "P": P, "B": B, "BOX": BOX, "TABLE": TABLE, "IMGP": IMGP, "DL": DL})
         side[0] = None
         st.divider()
         st.caption(COPYRIGHT)
@@ -1674,6 +1678,7 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.40", ["「理論と使い方」の第4章から、算出式の画像と Word をダウンロードできるようにした"]),
     ("v3.39", ["「理論と使い方」に、レポートに載せる算出式を追加（リターンとリスクは第4章、シャープレシオは第5章）",
                "分析の後にファンドを削除したときなどに、グラフで別のファンドと同じ色になることがある不具合を修正（計算結果は変わらない）"]),
     ("v3.38", ["ダウンロードに「補足データ」を追加（銘柄ごとの成績と、月ごとの推移をまとめた Excel）",
@@ -1771,6 +1776,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.40": "2026/12/26",
     "v3.39": "2026/12/26",
     "v3.38": "2026/12/24",
     "v3.37": "2026/12/23",
