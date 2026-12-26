@@ -795,15 +795,15 @@ _STYLE_KEYS = ["solid", "dashed", "dotted", "dashdot"]
 
 
 
-def _get_custom_colors() -> dict:
-    funds = st.session_state.funds
-    fund_colors = []
-    fund_styles = []
-    for i, fund in enumerate(funds):
+def _get_custom_colors(res) -> dict:
+    """Colors and line styles for the charts, in the order of the result's funds (not of the fund
+    tabs: a fund may have been deleted or added since). A deleted fund keeps its last ones."""
+    for i, fund in enumerate(st.session_state.funds):
         fid = fund["id"]
-        fund_colors.append(st.session_state.get(
-            f"_cp_fund_{fid}", fund.get("color", _FUND_COLORS[i % len(_FUND_COLORS)])))
-        fund_styles.append(st.session_state.get(f"_sel_fund_style_{fid}", "solid"))
+        res._fund_looks[fid] = (
+            st.session_state.get(f"_cp_fund_{fid}", fund.get("color", _FUND_COLORS[i % len(_FUND_COLORS)])),
+            st.session_state.get(f"_sel_fund_style_{fid}", "solid"))
+    fund_colors, fund_styles = map(list, zip(*(res._fund_looks[fid] for fid in res._fund_ids)))
     return {
         "fund_colors": fund_colors,
         "fund_styles": fund_styles,
@@ -967,6 +967,7 @@ def _analyse():
             for r in confirmed
         ])
         multi_funds.append({
+            "id": fund["id"],
             "name": fund["name"] or f"Fund {len(multi_funds)+1}",
             "confirmed_df": cdf,
             # user-specified weights (fractions); None = optimize
@@ -1001,9 +1002,12 @@ def _analyse():
                       "output.json": build_output_json(res, L)}
         res._uid       = uuid.uuid4().hex    # tells its kept charts from those of other results
         res._all_saved = threading.Event()   # set when all its files are in ./portfolios
+        ids = {f["name"]: f["id"] for f in multi_funds}
+        res._fund_ids   = [ids[fr.fund_name] for fr in res.funds]   # without the funds left out
+        res._fund_looks = {}                 # fund id → (color, line style), see _get_custom_colors
         st.session_state.chart_bytes = {}
         st.session_state["_png_opts"] = dict(
-            custom=_get_custom_colors(),
+            custom=_get_custom_colors(res),
             show_bench=st.session_state.get("show_bench", True),
             show_assets=st.session_state.get("ef_show_assets", True))
         st.session_state.analysis_result = res
@@ -1065,7 +1069,7 @@ def _bench_toggle(res) -> bool:
                          help=_T("help_show_bench").format(names=names))
     st.space(12)   # room for the buttons that Streamlit shows over a chart under the mouse
     if st.session_state["_png_opts"]["show_bench"] != show:
-        _redo_pngs(_CUM_PNGS, show_bench=show, custom=_get_custom_colors())
+        _redo_pngs(_CUM_PNGS, show_bench=show, custom=_get_custom_colors(res))
     return show
 
 
@@ -1317,7 +1321,7 @@ def _results():
     st.download_button(_T("download_xlsx"), res._files["analysis_results.xlsx"], "analysis_results.xlsx",
                        _XLSX, key="xl", on_click="ignore")
 
-    cc = _get_custom_colors()
+    cc = _get_custom_colors(res)
 
     st.divider(); _sec("section_cum_bar", "desc_cum_bar")
     show_bench = _bench_toggle(res)
@@ -1433,7 +1437,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.38"
+APP_VERSION = "v3.39"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1670,6 +1674,8 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.39", ["「理論と使い方」に、レポートに載せる算出式を追加（リターンとリスクは第4章、シャープレシオは第5章）",
+               "分析の後にファンドを削除したときなどに、グラフで別のファンドと同じ色になることがある不具合を修正（計算結果は変わらない）"]),
     ("v3.38", ["ダウンロードに「補足データ」を追加（銘柄ごとの成績と、月ごとの推移をまとめた Excel）",
                "JSON の内容を整理し、入力した内容、銘柄ごとの成績、月ごとの推移も入れた",
                "「銘柄解決ログ」は、ほかのファイルと内容が重なるため廃止"]),
@@ -1765,6 +1771,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.39": "2026/12/26",
     "v3.38": "2026/12/24",
     "v3.37": "2026/12/23",
     "v3.36": "2026/12/22",
