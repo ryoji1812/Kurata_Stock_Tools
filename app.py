@@ -1437,7 +1437,7 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.40"
+APP_VERSION = "v3.41"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
 COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
@@ -1678,6 +1678,8 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.41", ["日本株の候補が出るまでの時間を短くした（日本の会社と同じ番号の外国株は、2330.TW のように記号を付けて入力）",
+               "読み取れない行や、すでに表にある銘柄を入力したとき、表の中で知らせるようにした"]),
     ("v3.40", ["「理論と使い方」の第4章から、算出式の画像と Word をダウンロードできるようにした"]),
     ("v3.39", ["「理論と使い方」に、レポートに載せる算出式を追加（リターンとリスクは第4章、シャープレシオは第5章）",
                "分析の後にファンドを削除したときなどに、グラフで別のファンドと同じ色になることがある不具合を修正（計算結果は変わらない）"]),
@@ -1776,6 +1778,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.41": "2026/12/30",
     "v3.40": "2026/12/26",
     "v3.39": "2026/12/26",
     "v3.38": "2026/12/24",
