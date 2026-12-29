@@ -36,8 +36,8 @@ from __future__ import annotations
 import os, tempfile
 import streamlit as st
 import streamlit.components.v1 as _cv1
-from symbol_resolver import search_suggestions, best_match, resolve_edinet_pick
-from edinet_codelist import has_japanese, jp_name_for, tokyo_stock
+from symbol_resolver import search_suggestions, best_match
+from edinet_codelist import has_japanese, jp_name_for, code_with_name, is_name_of
 
 # ── Component singleton ───────────────────────────────────────────────────────
 _COMP = None
@@ -63,7 +63,7 @@ def render_symbol_table(rows, lang, country, labels, search_results=None, key="s
     )
 
 
-# ── Japanese company-name helpers ─────────────────────────────────────────────
+# ── Japanese company-name helper ──────────────────────────────────────────────
 def _name_pick_item(name: str, rid) -> dict:
     """Bulk-paste result for a Japanese name: never auto-confirmed, user picks."""
     found = bool(search_suggestions(name, "JP"))
@@ -71,15 +71,10 @@ def _name_pick_item(name: str, rid) -> dict:
             "country": "", "duplicate": False, "pick": found}
 
 
-def _resolve_name_picks(rows: list) -> list:
-    """Rows confirmed via name search get the same Yahoo name/exchange as code input."""
-    for r in rows:
-        if r.get("confirmed") and r.get("src") == "edinet":
-            hit = resolve_edinet_pick(r.get("symbol", ""))
-            if hit:
-                r.update(name=hit.get("name", ""), exchange=hit.get("exchange", ""),
-                         country=hit.get("country", ""))
-    return rows
+def _foreign_by_number(query: str, hit: dict | None) -> bool:
+    """A number alone gave a foreign stock (0700 → 0700.HK): not auto-confirmed, user picks."""
+    return bool(hit) and query.strip().isdigit() and hit.get("country") != "JP" \
+        and st.session_state.get("user_country", "JP") == "JP"
 
 
 # ── Python-side handler ───────────────────────────────────────────────────────
@@ -180,7 +175,7 @@ def handle(cv: dict | None, prefix: str = "") -> str:
 
     # ── Rows updated by JS ────────────────────────────────────────────────
     if action == "rows_update":
-        st.session_state[_k_rows] = _resolve_name_picks(cv.get("rows", []))
+        st.session_state[_k_rows] = cv.get("rows", [])
         st.session_state[_k_sr]   = None
         return "rows_update"
 
@@ -195,7 +190,7 @@ def take_rows(cv: dict | None, fund: dict) -> None:
     is still running."""
     rows = (cv or {}).get("rows")
     if isinstance(rows, list) and int(cv.get("seq", -1)) != fund.get("_sym_last_seq"):
-        fund["ticker_rows"] = _resolve_name_picks(rows)
+        fund["ticker_rows"] = rows
 
 
 def handle_fund(cv: dict | None, fund: dict) -> str:
@@ -221,16 +216,14 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         if not query:
             return "none"
         take_rows(cv, fund)
-        country = st.session_state.get("user_country", "JP")
-        # Return before the candidates are shown: the top one is taken, so the list is enough
-        hit = tokyo_stock(query) if action == "search_now" and country == "JP" else None
-        results = [hit] if hit else search_suggestions(query, country)
+        results = search_suggestions(query, st.session_state.get("user_country", "JP"))
         fund["_sym_search_results"] = {
             "single":       True,
             "row_id":       rid,
             "results":      results,
             "seq":          seq,
-            "auto_confirm": action == "search_now" and not has_japanese(query),
+            "auto_confirm": action == "search_now" and not has_japanese(query)
+                            and not _foreign_by_number(query, next(iter(results), None)),
         }
         # Mark as handled only after the results are stored: if another action
         # interrupts the search, the next run searches again.
@@ -243,6 +236,8 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         tickers = cv.get("tickers", [])
         row_ids = cv.get("row_ids", [])
         country = st.session_state.get("user_country", "JP")
+        if country == "JP":   # "7203 トヨタ自動車" → "7203"
+            tickers = [code_with_name(t) or t for t in tickers]
 
         confirmed_syms = {
             r["symbol"].upper()
@@ -252,6 +247,9 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         bulk, dupes = [], []
         seen = set()
         for ticker, rid in zip(tickers, row_ids):
+            if country == "JP" and is_name_of(ticker, tickers):
+                bulk.append({"row_id": rid, "skip": True})   # its code is in the same paste
+                continue
             if has_japanese(ticker):
                 bulk.append(_name_pick_item(ticker, rid))
                 continue
@@ -262,6 +260,9 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
                              "name": "", "exchange": "", "country": "", "duplicate": True})
                 continue
             hit = best_match(ticker, country)
+            if _foreign_by_number(ticker, hit):
+                bulk.append(_name_pick_item(ticker, rid))
+                continue
             sym = hit["symbol"].upper() if hit else None
             if sym and (sym in confirmed_syms or sym in seen):
                 dupes.append(ticker)
@@ -290,7 +291,7 @@ def handle_fund(cv: dict | None, fund: dict) -> str:
         return "new_results"
 
     if action == "rows_update":
-        fund["ticker_rows"] = _resolve_name_picks(cv.get("rows", []))
+        fund["ticker_rows"] = cv.get("rows", [])
         fund["_sym_search_results"] = None
         return "rows_update"
 
@@ -550,7 +551,7 @@ const COLS_W = 'minmax(80px,120px) minmax(0,1fr) minmax(68px,100px) 46px 76px 84
 function nr(inp=''){return{id:_rid++,inp,confirmed:false,
   symbol:'',name:'',exchange:'',country:'',
   notFound:false,duplicate:false,searching:false,prev:null,sug:[],hi:-1,
-  name_ja:'',src:'',pick:false,composing:false,weight:''};}
+  name_ja:'',pick:false,composing:false,weight:''};}
 /* display name: Japanese company name for JP stocks, else the Yahoo name.
    (row.name stays the Yahoo name — it is what charts / Excel use) */
 const dispName=r=>r.name_ja||r.name||'';
@@ -564,15 +565,18 @@ function _tokCodes(s){
   return half(s).split(/\s+/)
     .map(t=>t.replace(/^[^A-Za-z0-9\^]/,'')
              .replace(/[^A-Za-z0-9.\-\^]$/,'').toUpperCase())
-    .filter(t=>t&&/^[A-Z0-9\^][A-Z0-9.\-\^]*$/.test(t));
+    .filter(t=>t&&/^[A-Z0-9\^][A-Z0-9.&\-\^]*$/.test(t));
 }
 function tok(raw){
   let s=raw.replace(/["'“”‘’「」]/g,' ');
   s=s.replace(/\r\n/g,'\n').replace(/\r/g,'\n');
   /* Company names may contain spaces -> split names only on line/list separators */
-  return s.split(/[\n,，、。;；|｜\t]+/)
-    .flatMap(p=>JA.test(p) ? [p.trim()] : _tokCodes(p))
-    .filter(Boolean);
+  return s.split('\n').flatMap(line=>{
+    const t=line.split(/[,，、。;；|｜\t]+/)
+      .flatMap(p=>JA.test(p) ? [p.trim()] : _tokCodes(p))
+      .filter(Boolean);
+    return t.length||!/[A-Za-z0-9]/.test(half(line)) ? t : [line.trim()];   /* never drop a line unseen */
+  });
 }
 
 /* ── Debounce ──────────────────────────────────────── */
@@ -641,12 +645,14 @@ function pickSug(rowId,si){
   if(row&&s) confirmRow(row,s);
 }
 function confirmRow(row,s){
+  /* already in the table (typed or picked again) → marked as a duplicate, like a pasted one */
+  const dup=rows.some(r=>r!==row&&r.confirmed&&r.symbol===s.symbol);
   /* the weight belongs to the stock: keep it only when the same stock is re-confirmed */
   if(!(row.prev&&row.prev.symbol===s.symbol)) row.weight='';
-  Object.assign(row,{confirmed:true,symbol:s.symbol,name:s.name||'',name_ja:s.name_ja||'',
+  Object.assign(row,dup?{duplicate:true,notFound:false,searching:false,sug:[],hi:-1,pick:false}:{confirmed:true,symbol:s.symbol,name:s.name||'',name_ja:s.name_ja||'',
     exchange:s.exchange||'',country:s.country||'',
     inp:s.symbol,notFound:false,duplicate:false,searching:false,
-    sug:[],hi:-1,prev:null,src:s.src||'',pick:false});
+    sug:[],hi:-1,prev:null,pick:false});
   /* pasted company names waiting for a pick → move on to the next one */
   const nextPick=rows.find(r=>r.pick&&!r.confirmed);
   if(nextPick){
@@ -655,7 +661,7 @@ function confirmRow(row,s){
     return;
   }
   /* auto-add new empty row when confirming the last row */
-  const isLast=rows[rows.length-1].id===row.id;
+  const isLast=!dup&&rows[rows.length-1].id===row.id;
   if(isLast){
     const next=nr();rows.push(next);render();notifyRows();
     setTimeout(()=>{const el=document.getElementById('i'+next.id);if(el)el.focus();},30);
@@ -670,7 +676,7 @@ function rowsOut(){
     symbol:(!r.confirmed&&(r.inp||'').trim())?r.inp.trim():r.symbol,
     name:r.name,name_ja:r.name_ja||'',exchange:r.exchange,
     country:r.country,confirmed:r.confirmed,
-    notFound:r.notFound,duplicate:r.duplicate,src:r.src||'',
+    notFound:r.notFound,duplicate:r.duplicate,
     weight:r.weight||'',
   }));
 }
@@ -717,6 +723,7 @@ function equalize(){
 
 /* ── Return key: confirm highlighted or fire search ─ */
 function onReturn(row){
+  if(splitRow(row)) return;
   if(row.sug.length>0){
     confirmRow(row, row.sug[row.hi>=0?row.hi:0]); return;
   }
@@ -743,7 +750,17 @@ function onPaste(row, e){
   if(tks.length<=1) return;   // let default paste + debounced search handle it
 
   e.preventDefault();         // block default paste
-
+  expandRow(row, tks);
+}
+/* Several stocks in one field without a paste event (some phone keyboards) */
+function splitRow(row){
+  const tks=tok(row.inp);
+  if(tks.length<2||!(/[,，、。;；|｜\t]/.test(row.inp)||tks.every(t=>/^[0-9][0-9A-Z]{3}(\.[TFS])?$/.test(t)))) return false;
+  clearTimeout(tmr['s'+row.id]);
+  expandRow(row,tks); return true;
+}
+/* One row per stock, then ask Python for all of them at once */
+function expandRow(row, tks){
   const idx = rows.findIndex(r=>r.id===row.id);
   if(idx===-1) return;
 
@@ -763,6 +780,7 @@ function onPaste(row, e){
 /* ── Input handler ──────────────────────────────────── */
 function onInp(row, val){
   const hadBadge=row.notFound||row.duplicate;
+  const pasted=val.length-row.inp.length>3;   /* many letters at once: not typed by hand */
   row.inp=val; row.notFound=false; row.duplicate=false;
   /* IME conversion in progress → wait for compositionend (a rerun mid-
      conversion would wipe the text being converted) */
@@ -776,6 +794,7 @@ function onInp(row, val){
   row.searching=true;
   _showSpinner(row); /* surgical: only spinner, no full re-render */
   deb('s'+row.id, ()=>{
+    if(pasted&&splitRow(row)) return;
     seq++;
     ST.val({action:'search', query:half(val).trim().toUpperCase(), row_id:row.id, seq,
             rows:rowsOut()});
@@ -979,7 +998,7 @@ function onRender(a, theme){
           id:r.id!==undefined?r.id:_rid-1,
           confirmed:!!r.confirmed, symbol:r.symbol||'',
           name:r.name||'',exchange:r.exchange||'',country:r.country||'',
-          name_ja:r.name_ja||'',src:r.src||'',weight:r.weight||'',
+          name_ja:r.name_ja||'',weight:r.weight||'',
         }))
       : [nr()];
     _rid=Math.max(_rid,...rows.map(r=>r.id+1));
@@ -1014,6 +1033,7 @@ function onRender(a, theme){
       let changed=false; const rid0=_rid;
       for(const item of(sr.results||[])){
         let row=rows.find(r=>r.id===item.row_id);
+        if(item.skip){ rows=rows.filter(r=>r!==row); changed=true; continue; }
         if(!row){
           /* the table was rebuilt during the search (another fund was deleted): put the row
              back. An id this table has already issued was removed by the user → skip */

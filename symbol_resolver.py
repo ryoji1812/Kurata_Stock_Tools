@@ -17,11 +17,13 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 import requests
 import streamlit as st
 import yfinance as yf
 from bs4 import BeautifulSoup
-from edinet_codelist import has_japanese, search_jp_names, jp_name_for, tokyo_stock
+from edinet_codelist import (has_japanese, search_jp_names, jp_name_for, listed_company,
+                             companies_named, codes_in)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 YAHOO_SEARCH_URL = "https://query2.finance.yahoo.com/v1/finance/search"
@@ -100,8 +102,7 @@ _SUFFIX_TO_COUNTRY: dict[str, str] = {
 
 # ── Country → candidate suffixes to try when search fails ───────────────────
 # Used as a 4th search strategy in search_suggestions()
-_COUNTRY_SUFFIXES: dict[str, list[str]] = {
-    "JP": [".T", ".F", ".S"],
+_COUNTRY_SUFFIXES: dict[str, list[str]] = {   # Japan: see _search_jp
     "GB": [".L"],
     "HK": [".HK"],
     "DE": [".DE", ".F"],
@@ -181,12 +182,13 @@ _JP_REGIONAL_RE = re.compile(r"^([0-9][0-9A-Z]{3})@(F|S)\.T$")
 _JP_REGIONAL_EXCH = {"F": "FKA", "S": "SAP"}
 
 
-def _extract_equities(quotes: list[dict]) -> list[dict]:
+def _extract_equities(quotes: list[dict], exact: str = "") -> list[dict]:
+    """Stocks only; of the other kinds (ETF, index), just the symbol `exact`."""
     out = []
     for q in quotes:
-        if q.get("quoteType") != "EQUITY":
-            continue
         sym  = q.get("symbol") or ""
+        if q.get("quoteType") != "EQUITY" and sym.upper() != exact:
+            continue
         exch = (q.get("exchange") or "").upper()
         m = _JP_REGIONAL_RE.match(sym.upper())
         if m:
@@ -225,10 +227,57 @@ def search_suggestions(query: str, preferred_country: str, count: int = 20) -> l
 
     name（Yahoo の名前）は出力用にそのまま残す。
     """
-    results = _search_suggestions(query, preferred_country, count)
+    if preferred_country == "JP":
+        results = _search_jp(query)
+    else:
+        results = _search_suggestions(query, preferred_country, count)
     for c in results:
         c.setdefault("name_ja", jp_name_for(c.get("symbol", "")))
     return results
+
+
+# ── 対象国が日本のとき ─────────────────────────────────────────────────────────
+# 一覧（EDINET）にある会社は、問い合わせずに決まる。ないものだけを Yahoo で探す。
+
+_JP_CODE_RE = re.compile(r"^([0-9][0-9A-Z]{3})(\.[TFS])?$")
+# 番号の途中（1〜3 桁）と、複数の銘柄（Enter で 1 行ずつに分かれる）は探さない
+_NOT_YET_RE = re.compile(r"^[0-9]{0,3}$|[,;|、。]|^[0-9][0-9A-Z]{3}(\s+[0-9][0-9A-Z]{3})+$")
+
+
+def _search_jp(query: str) -> list[dict]:
+    if has_japanese(query):
+        return search_jp_names(query) or [listed_company(c) for c in codes_in(query)]
+    # 全角 → 半角、前後の記号を取る（「- 5941」→「5941」）
+    q = re.sub(r"^[^\w^]+|\W+$", "", unicodedata.normalize("NFKC", query).upper())
+    if _NOT_YET_RE.search(q):
+        return []
+    if m := _JP_CODE_RE.match(q):
+        hit = listed_company(m[1])
+        return [hit] if hit else [c for c in _find_unlisted(m[1])
+                                  if not m[2] or c["country"] == "JP" or c["symbol"] == q]
+    # 社名とまったく同じ英字（「MTG」など）。違えば検索（英字の社名の一部、海外の銘柄など）
+    hits = companies_named(q) or _search_suggestions(q, "JP")
+    if any(c["country"] == "JP" or c["symbol"].upper() == q for c in hits):
+        return hits
+    return (companies_named(q, start=True) + hits)[:8]   # 「ANA」→ ANAホールディングス
+
+
+def _find_unlisted(code: str) -> list[dict]:
+    """一覧にない証券コード（ETF、REIT、上場したばかりの会社など）。問い合わせは 2 回まで。"""
+    same = []
+    try:   # 東京・福岡・札幌・海外を 1 回でまとめて探せる
+        same = [c for c in _score_candidates(_extract_equities(_yahoo_search_cached(code)), "JP")
+                if c["symbol"].startswith(code + ".")]
+        if jp := [c for c in same if c["country"] == "JP"]:
+            return jp[:1]
+    except NoAnswerError as e:
+        _log_no_answer(e)
+    try:
+        if hit := _yahoo_jp_lookup(code):
+            return [hit]
+    except requests.RequestException as e:
+        _log_no_answer(e)
+    return same   # 日本になければ、同じ番号の海外の銘柄（「0700」→ 0700.HK）
 
 
 def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> list[dict]:
@@ -264,7 +313,8 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
             _log_no_answer(e)
             no_answer = True
             return False
-        extra = _score_candidates(_extract_equities(quotes), preferred_country)
+        exact = query.upper() if preferred_country == "JP" else ""
+        extra = _score_candidates(_extract_equities(quotes, exact), preferred_country)
         prioritized = _merge(prioritized, extra)
         return any(c["country"] == preferred_country for c in prioritized)
 
@@ -296,22 +346,9 @@ def _search_suggestions(query: str, preferred_country: str, count: int = 20) -> 
             if _add(candidate):
                 return prioritized[:8]
 
-    # 5. 上場企業の一覧（問い合わせなし）→ なければ Yahoo Finance Japan の HTML（国際 API にない JP 株向け）
-    #    preferred_country が JP なのに候補がない場合のみ実行。HTML は 4 桁の日本株コードだけ
-    if preferred_country == "JP" and not any(c["country"] == "JP" for c in prioritized):
-        jp_base = re.sub(r"\.[A-Za-z]+$", "", bare if bare != query else query)
-        hit = tokyo_stock(jp_base)
-        if not hit and re.match(r"^\d{4}$", jp_base):
-            try:
-                hit = _yahoo_jp_lookup(jp_base)
-            except requests.RequestException as e:
-                _log_no_answer(e)
-        if hit:
-            prioritized = _merge(prioritized, [hit])
-
-    # 6. 汎用フォールバック — yfinance 直接検索（全国対応）
+    # 5. 汎用フォールバック — yfinance 直接検索（日本以外）
     #    上記すべてで preferred_country の候補が見つからない場合に試みる
-    if not any(c["country"] == preferred_country for c in prioritized):
+    if preferred_country != "JP" and not any(c["country"] == preferred_country for c in prioritized):
         base6 = bare if bare != query else query
         already = {c["symbol"] for c in prioritized}
         to_try: list[str] = []
@@ -433,39 +470,20 @@ def _yf_direct_lookup(symbol: str) -> dict | None:
             "exchange": exch.upper(), "country": "", "score": 0}
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def resolve_edinet_pick(symbol: str) -> dict | None:
-    """銘柄名検索で選んだ銘柄を、証券コード入力時と同じ Yahoo の情報に置き換える。
-
-    出力（グラフ・Excel）の銘柄名を証券コード入力時と揃えるため、
-    4 桁コードで通常の検索を行い、同じ symbol の候補を返す。
-    """
-    if hit := tokyo_stock(symbol):
-        return hit
-    code = re.sub(r"\.[A-Za-z]+$", "", symbol)
-    for c in search_suggestions(code, "JP"):
-        if c["symbol"].upper() == symbol.upper():
-            return c
-    return None
-
-
 def best_match(query: str, preferred_country: str) -> dict | None:
     """
     Return best match for a query.
-    A code in the list of Japanese companies needs no question to Yahoo.
-    Falls back to direct yfinance lookup for JP numeric codes
+    Falls back to direct yfinance lookup (not for Japan, where everything was tried)
     when the Yahoo Finance search API returns nothing.
     """
-    if preferred_country == "JP" and (hit := tokyo_stock(query)):
-        return hit
     candidates = search_suggestions(query, preferred_country)
     if candidates:
         return candidates[0]
+    if preferred_country == "JP":
+        return None
 
     # --- Fallback: try yfinance directly ---
-    # Useful for JP stocks not indexed by Yahoo Finance search (e.g. 7817)
     suffixes_for_country = {
-        "JP": [".T", ".F", ".S"],
         "US": [],
         "GB": [".L"],
         "HK": [".HK"],
