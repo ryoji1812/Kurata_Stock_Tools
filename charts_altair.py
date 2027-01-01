@@ -308,7 +308,10 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
             "name": f"◆ {fr.fund_name}",
             "type": L["chart_fixed_pf"],
         }])
-        # color + shape on the same field (both untitled) → one legend entry: a purple ◆
+        # color + shape on the same field (both untitled) → one legend entry: the ◆ with its
+        # white edge, as in the chart (without the edge it vanishes in the dark theme)
+        _legend = alt.Legend(title=None, labelLimit=0, symbolSize=140,   # 0 = don't truncate
+                             symbolStrokeColor="white", symbolStrokeWidth=1.5)
         layers.append(
             alt.Chart(fixed_df)
             .mark_point(size=220, filled=True, opacity=1, stroke="white", strokeWidth=1.5)
@@ -316,10 +319,10 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
                 x="vol:Q", y="ret:Q",
                 color=alt.Color("type:N",
                                 scale=alt.Scale(domain=[L["chart_fixed_pf"]], range=[_FIXED_COLOR]),
-                                legend=alt.Legend(title=None, labelLimit=0, symbolSize=140, symbolStrokeWidth=0)),   # 0 = don't truncate
+                                legend=_legend),
                 shape=alt.Shape("type:N",
                                 scale=alt.Scale(domain=[L["chart_fixed_pf"]], range=["diamond"]),
-                                legend=alt.Legend(title=None, labelLimit=0, symbolSize=140, symbolStrokeWidth=0)),
+                                legend=_legend),
                 tooltip=[alt.Tooltip("name:N"), alt.Tooltip("vol:Q", format=".2f"),
                          alt.Tooltip("ret:Q", format=".2f")],
             )
@@ -332,7 +335,9 @@ def chart_efficient_frontier(result: AnalysisResult, L: dict, fund_idx: int = 0,
     return (
         chart
         .properties(height=504)   # 縦横比 3:5（基準幅 840px）
-        .configure_legend(orient="bottom", columns=3)
+        # narrow chart (phone): the legend of the ◆ goes below the other one
+        .configure_legend(orient="bottom", columns=3, layout={
+            "expr": "{offset: 18, bottom: {margin: width < 520 ? 0 : 8, direction: width < 520 ? 'vertical' : 'horizontal'}}"})
     )
 
 
