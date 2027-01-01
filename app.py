@@ -593,6 +593,13 @@ def _fund_tabs():
         [data-testid="stColumn"]:has([class*="st-key-weight_fixed_"]) [data-testid="stVerticalBlock"] {
             align-items: center;
         }
+        /* wide enough for its whole label, also in a narrow window: the name field gives way */
+        @media (min-width: 641px) {
+            [data-testid="stColumn"]:has([class*="st-key-weight_fixed_"]) { min-width: max-content; }
+            [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [class*="st-key-weight_fixed_"]) {
+                flex-wrap: nowrap;
+            }
+        }
         /* phones: columns stack, so keep it left-aligned like everything else */
         @media (max-width: 640px) {
             [data-testid="stColumn"]:has([class*="st-key-weight_fixed_"]) [data-testid="stVerticalBlock"] {
@@ -1437,9 +1444,9 @@ def main():
         st.rerun()
 
 # ── Pages ─────────────────────────────────────
-APP_VERSION = "v3.41"
+APP_VERSION = "v3.42"
 # at the bottom of every page, as in the v2.1 manual; the app is built on the friend's MaysakJet
-COPYRIGHT = ("Copyright © 2025–2026 Ryoji Okoshi. All Rights Reserved. "
+COPYRIGHT = ("Copyright © 2025–2027 Ryoji Okoshi. All Rights Reserved. "
              "Based on [MaysakJet](https://maysak-mayjet-stocksharpekit.streamlit.app/).")
 
 # Widgets on the analysis page. Streamlit deletes their values as soon as another
@@ -1678,6 +1685,7 @@ def _guide_page():
 # Dates only for v2.0-v2.2, v3.0 and the official release (v3.16) on;
 # the others have none on purpose.
 _CHANGELOG = [
+    ("v3.42", ["狭い画面やダークモードで、文字や記号の一部が切れたり見えにくかったりするところを修正"]),
     ("v3.41", ["日本株の候補が出るまでの時間を短くした（日本の会社と同じ番号の外国株は、2330.TW のように記号を付けて入力）",
                "読み取れない行や、すでに表にある銘柄を入力したとき、表の中で知らせるようにした"]),
     ("v3.40", ["「理論と使い方」の第4章から、算出式の画像と Word をダウンロードできるようにした"]),
@@ -1778,6 +1786,7 @@ _CHANGELOG = [
 
 
 _CHANGELOG_DATES = {
+    "v3.42": "2027/01/01",
     "v3.41": "2026/12/30",
     "v3.40": "2026/12/26",
     "v3.39": "2026/12/26",
